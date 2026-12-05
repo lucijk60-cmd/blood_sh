@@ -429,18 +429,41 @@ async function syncAdminCustomClaims(userId, afterData, deps = {}) {
   }
 }
 
+async function handleBloodRequestCreated(event, deps = {}) {
+  const reqData = event.data?.data();
+  if (!reqData) return { dispatchedUsers: 0, skippedReason: "missing_data" };
+  if (reqData.verificationStatus === "VERIFIED") {
+    return dispatchBloodRequestNotifications(event.params?.requestId, reqData, deps);
+  }
+  return { dispatchedUsers: 0, skippedReason: "not_verified" };
+}
+
+async function handleBloodRequestVerified(event, deps = {}) {
+  const before = event.data?.before?.data();
+  const after = event.data?.after?.data();
+  if (!before || !after) return { dispatchedUsers: 0, skippedReason: "missing_data" };
+
+  const justVerified =
+    before.verificationStatus !== "VERIFIED" && after.verificationStatus === "VERIFIED";
+  if (justVerified) {
+    return dispatchBloodRequestNotifications(event.params?.requestId, after, deps);
+  }
+  return { dispatchedUsers: 0, skippedReason: "not_newly_verified" };
+}
+
+async function handleAdminRoleWritten(event, deps = {}) {
+  const userId = event.params?.userId;
+  const afterSnap = event.data?.after;
+  const afterData = afterSnap && afterSnap.exists ? afterSnap.data() : null;
+  return syncAdminCustomClaims(userId, afterData, deps);
+}
+
 exports.onBloodRequestCreated = onDocumentCreated(
   {
     document: "bloodRequests/{requestId}",
     database: DATABASE_ID,
   },
-  async (event) => {
-    const reqData = event.data?.data();
-    if (!reqData) return;
-    if (reqData.verificationStatus === "VERIFIED") {
-      await dispatchBloodRequestNotifications(event.params.requestId, reqData);
-    }
-  }
+  (event) => handleBloodRequestCreated(event)
 );
 
 exports.onBloodRequestVerified = onDocumentUpdated(
@@ -448,17 +471,7 @@ exports.onBloodRequestVerified = onDocumentUpdated(
     document: "bloodRequests/{requestId}",
     database: DATABASE_ID,
   },
-  async (event) => {
-    const before = event.data?.before?.data();
-    const after = event.data?.after?.data();
-    if (!before || !after) return;
-
-    const justVerified =
-      before.verificationStatus !== "VERIFIED" && after.verificationStatus === "VERIFIED";
-    if (justVerified) {
-      await dispatchBloodRequestNotifications(event.params.requestId, after);
-    }
-  }
+  (event) => handleBloodRequestVerified(event)
 );
 
 exports.onTargetedNotificationQueued = onDocumentCreated(
@@ -479,12 +492,7 @@ exports.onAdminRoleWritten = onDocumentWritten(
     document: "adminRoles/{userId}",
     database: DATABASE_ID,
   },
-  async (event) => {
-    const userId = event.params?.userId;
-    const afterSnap = event.data?.after;
-    const afterData = afterSnap && afterSnap.exists ? afterSnap.data() : null;
-    await syncAdminCustomClaims(userId, afterData);
-  }
+  (event) => handleAdminRoleWritten(event)
 );
 
 Object.defineProperty(exports, "_internal", {
@@ -495,5 +503,8 @@ Object.defineProperty(exports, "_internal", {
     dispatchBloodRequestNotifications,
     processTargetedNotification,
     syncAdminCustomClaims,
+    handleBloodRequestCreated,
+    handleBloodRequestVerified,
+    handleAdminRoleWritten,
   },
 });

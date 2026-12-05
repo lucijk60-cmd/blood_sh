@@ -48,7 +48,7 @@ try {
     if (request === "firebase-admin/firestore") {
       return {
         getFirestore(databaseId) {
-          return { _databaseId: { database: databaseId } };
+          return { databaseId, _databaseId: databaseId };
         },
         FieldValue: { serverTimestamp: () => "SERVER_TIMESTAMP" },
       };
@@ -72,6 +72,9 @@ const {
   dispatchBloodRequestNotifications,
   processTargetedNotification,
   syncAdminCustomClaims,
+  handleBloodRequestCreated,
+  handleBloodRequestVerified,
+  handleAdminRoleWritten,
 } = fn._internal;
 
 function createInMemoryFirestore(seed = {}) {
@@ -210,8 +213,12 @@ function createInMemoryFirestore(seed = {}) {
 
 test("Cloud Functions initialize exact named Firestore database and expose only valid triggers", () => {
   assert.equal(DATABASE_ID, "ai-studio-android-bloodcon-bcf7bf75-8c60-4a5c-89ab-f01702988f83");
+  const resolvedDatabaseId =
+    typeof exportedDb.databaseId === "string"
+      ? exportedDb.databaseId
+      : exportedDb._databaseId?.database || exportedDb._databaseId;
   assert.equal(
-    exportedDb._databaseId?.database,
+    resolvedDatabaseId,
     "ai-studio-android-bloodcon-bcf7bf75-8c60-4a5c-89ab-f01702988f83"
   );
   assert.deepEqual(
@@ -500,19 +507,35 @@ test("syncAdminCustomClaims promotes SUPER_ADMIN/ADMIN, revokes USER/deleted rol
 });
 
 test("Trigger handlers skip PENDING creates and non-verification edits on already-verified requests", async () => {
-  // PENDING onCreate must not throw or touch defaultDb
-  await fn.onBloodRequestCreated({
+  const pendingRes = await handleBloodRequestCreated({
     params: { requestId: "req_pending" },
     data: { data: () => ({ verificationStatus: "PENDING", status: "ACTIVE" }) },
   });
+  assert.equal(pendingRes.skippedReason, "not_verified");
 
-  // Update of an already VERIFIED request (e.g. edited status/notes) must not re-trigger notification broadcast
-  await fn.onBloodRequestVerified({
+  const alreadyVerifiedRes = await handleBloodRequestVerified({
     params: { requestId: "req_already_verified" },
     data: {
       before: { data: () => ({ verificationStatus: "VERIFIED", status: "ACTIVE" }) },
       after: { data: () => ({ verificationStatus: "VERIFIED", status: "FULFILLED" }) },
     },
   });
+  assert.equal(alreadyVerifiedRes.skippedReason, "not_newly_verified");
+
+  const mockAuth = {
+    async getUser() {
+      return { customClaims: {} };
+    },
+    async setCustomUserClaims() {},
+    async revokeRefreshTokens() {},
+  };
+  const roleRes = await handleAdminRoleWritten(
+    {
+      params: { userId: "admin_1" },
+      data: { after: { exists: true, data: () => ({ role: "ADMIN" }) } },
+    },
+    { auth: mockAuth }
+  );
+  assert.deepEqual(roleRes, { updated: true, role: "ADMIN", superAdmin: false });
 });
 
