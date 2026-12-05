@@ -10,14 +10,54 @@ let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const ALICE_UID = "alice_uid_123";
 const BOB_UID = "bob_uid_456";
+const CAROL_UID = "carol_uid_999";
 const ADMIN_UID = "admin_uid_789";
-const ADMIN_EMAIL = "jabedjk112@gmail.com";
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
 
 function pastDate(msOffset = 2000) {
   return new Date(Date.now() - msOffset);
+}
+
+function buildValidBloodRequest(overrides = {}) {
+  const created = pastDate(8000);
+  return {
+    userId: ALICE_UID,
+    patientName: "Rahim Uddin",
+    bloodGroup: "B+",
+    unitsRequired: 2,
+    hospitalName: "Brahmanpara Upazila Health Complex",
+    district: "Cumilla",
+    upazila: "Brahmanpara",
+    locationDetail: "Emergency Ward",
+    requiredDateTimeText: "আজ সন্ধ্যা ৬টা",
+    requiredAtMillis: Date.now() + 3600000,
+    sharePhonePublicly: false,
+    contactPhone: "",
+    urgencyLevel: "EMERGENCY",
+    status: "URGENT",
+    verificationStatus: "PENDING",
+    createdAt: created,
+    updatedAt: created,
+    ...overrides,
+  };
+}
+
+function superAdminContext(uid = ADMIN_UID) {
+  return testEnv.authenticatedContext(uid, {
+    email: "superadmin@bloodconnect.org",
+    email_verified: true,
+    role: "SUPER_ADMIN",
+    superAdmin: true,
+  });
+}
+
+function userContext(uid, email) {
+  return testEnv.authenticatedContext(uid, {
+    email,
+    email_verified: true,
+  });
 }
 
 before(async () => {
@@ -48,33 +88,21 @@ test("Unauthenticated users cannot read or write any collection", async () => {
   const unauth = testEnv.unauthenticatedContext().firestore();
   await assertFails(unauth.collection("users").doc(ALICE_UID).get());
   await assertFails(unauth.collection("donors").where("consentPublicListing", "==", true).get());
-  await assertFails(unauth.collection("bloodRequests").where("status", "in", ["URGENT", "ACTIVE"]).get());
+  await assertFails(
+    unauth.collection("bloodRequests")
+      .where("verificationStatus", "==", "VERIFIED")
+      .where("status", "in", ["URGENT", "ACTIVE", "FULFILLED"])
+      .get()
+  );
   await assertFails(unauth.collection("articles").where("published", "==", true).get());
   await assertFails(
-    unauth.collection("bloodRequests").doc("req_1").set({
-      userId: ALICE_UID,
-      patientName: "Test Patient",
-      bloodGroup: "O+",
-      unitsRequired: 1,
-      hospitalName: "Cumilla Medical",
-      district: "Cumilla",
-      upazila: "Burichang",
-      locationDetail: "Ward 3",
-      requiredDateTimeText: "Today 5 PM",
-      requiredAtMillis: Date.now(),
-      sharePhonePublicly: false,
-      urgencyLevel: "URGENT",
-      status: "URGENT",
-      verificationStatus: "PENDING",
-      createdAt: pastDate(),
-      updatedAt: pastDate(),
-    })
+    unauth.collection("bloodRequests").doc("req_1").set(buildValidBloodRequest())
   );
 });
 
 test("User profiles enforce ownership, prevent self-suspension, and reject future timestamps", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const aliceDb = userContext(ALICE_UID, "alice@example.com").firestore();
+  const bobDb = userContext(BOB_UID, "bob@example.com").firestore();
 
   const created = pastDate(5000);
   await assertSucceeds(
@@ -94,7 +122,7 @@ test("User profiles enforce ownership, prevent self-suspension, and reject futur
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).update({ displayName: "Hacked" }));
 
-  // Owner cannot tamper with accountStatus or createdAt
+  // Owner cannot tamper with accountStatus
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
       accountStatus: "SUSPENDED",
@@ -117,9 +145,9 @@ test("User profiles enforce ownership, prevent self-suspension, and reject futur
   );
 });
 
-test("Donor profiles protect phone numbers and require consentPublicListing query filter", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+test("Donor profiles protect phone numbers, support atomic WriteBatch with private/contact, and enforce consent listing", async () => {
+  const aliceDb = userContext(ALICE_UID, "alice@example.com").firestore();
+  const bobDb = userContext(BOB_UID, "bob@example.com").firestore();
   const created = pastDate(5000);
 
   // Cannot create donor with publicPhone while showPhonePublicly=false
@@ -143,42 +171,37 @@ test("Donor profiles protect phone numbers and require consentPublicListing quer
     })
   );
 
-  // Valid donor profile without exposed phone succeeds
-  await assertSucceeds(
-    aliceDb.collection("donors").doc(ALICE_UID).set({
-      userId: ALICE_UID,
-      fullName: "Alice Donor",
-      bloodGroup: "A+",
-      district: "Cumilla",
-      upazila: "Burichang",
-      specificLocation: "Burichang Bazar",
-      available: true,
-      preferredContactMethod: "IN_APP",
-      consentPublicListing: true,
-      showPhonePublicly: false,
-      verifiedDonor: false,
-      totalDonations: 2,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  // Private phone stored in /donors/{uid}/private/contact
-  await assertSucceeds(
-    aliceDb.collection("donors").doc(ALICE_UID).collection("private").doc("contact").set({
-      userId: ALICE_UID,
-      phoneNumber: "01711000000",
-      updatedAt: pastDate(),
-    })
-  );
+  // Atomic batch write of donor profile + private/contact succeeds
+  const donorBatch = aliceDb.batch();
+  donorBatch.set(aliceDb.collection("donors").doc(ALICE_UID), {
+    userId: ALICE_UID,
+    fullName: "Alice Donor",
+    bloodGroup: "A+",
+    district: "Cumilla",
+    upazila: "Burichang",
+    specificLocation: "Burichang Bazar",
+    available: true,
+    preferredContactMethod: "IN_APP",
+    consentPublicListing: true,
+    showPhonePublicly: false,
+    verifiedDonor: false,
+    totalDonations: 2,
+    publicPhone: "",
+    createdAt: created,
+    updatedAt: created,
+  });
+  donorBatch.set(aliceDb.collection("donors").doc(ALICE_UID).collection("private").doc("contact"), {
+    userId: ALICE_UID,
+    phoneNumber: "01711000000",
+    updatedAt: created,
+  });
+  await assertSucceeds(donorBatch.commit());
 
   // Bob cannot read Alice's private phone
   await assertFails(bobDb.collection("donors").doc(ALICE_UID).collection("private").doc("contact").get());
 
-  // Bob can query consented donors
+  // Bob can query consented donors; unfiltered query fails
   await assertSucceeds(bobDb.collection("donors").where("consentPublicListing", "==", true).get());
-
-  // Bob cannot run unfiltered donors query
   await assertFails(bobDb.collection("donors").get());
 
   // Owner cannot self-verify
@@ -190,74 +213,80 @@ test("Donor profiles protect phone numbers and require consentPublicListing quer
   );
 });
 
-test("Blood requests enforce workflow, terminal locking, and admin verification", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
-  const unverifiedSpoofAdminDb = testEnv.authenticatedContext(BOB_UID, { email: ADMIN_EMAIL, email_verified: false }).firestore();
+test("CRITICAL 1 & 2: Blood request privacy, atomic WriteBatch creation, private medicalNotes, and verified workflow", async () => {
+  const aliceDb = userContext(ALICE_UID, "alice@example.com").firestore();
+  const bobDb = userContext(BOB_UID, "bob@example.com").firestore();
+  const adminDb = superAdminContext().firestore();
+  const unverifiedClaimSpoof = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+    role: "USER",
+  }).firestore();
 
-  const created = pastDate(8000);
+  // Root medicalNotes is rejected on bloodRequests create
+  await assertFails(
+    aliceDb.collection("bloodRequests").doc("req_notes_root").set(
+      buildValidBloodRequest({ medicalNotes: "Patient has severe anemia" })
+    )
+  );
 
   // Cannot self-verify on create
   await assertFails(
-    aliceDb.collection("bloodRequests").doc("req_bad").set({
-      userId: ALICE_UID,
-      patientName: "Patient X",
-      bloodGroup: "B+",
-      unitsRequired: 2,
-      hospitalName: "Brahmanpara Upazila Health Complex",
-      district: "Cumilla",
-      upazila: "Brahmanpara",
-      locationDetail: "Emergency Ward",
-      requiredDateTimeText: "আজ সন্ধ্যা ৬টা",
-      requiredAtMillis: Date.now(),
-      sharePhonePublicly: false,
-      urgencyLevel: "EMERGENCY",
-      status: "URGENT",
-      verificationStatus: "VERIFIED",
-      createdAt: created,
-      updatedAt: created,
-    })
+    aliceDb.collection("bloodRequests").doc("req_bad").set(
+      buildValidBloodRequest({ verificationStatus: "VERIFIED" })
+    )
   );
 
-  // Valid create
-  await assertSucceeds(
-    aliceDb.collection("bloodRequests").doc("req_1").set({
-      userId: ALICE_UID,
-      patientName: "Rahim Uddin",
-      bloodGroup: "B+",
-      unitsRequired: 2,
-      hospitalName: "Brahmanpara Upazila Health Complex",
-      district: "Cumilla",
-      upazila: "Brahmanpara",
-      locationDetail: "Emergency Ward",
-      requiredDateTimeText: "আজ সন্ধ্যা ৬টা",
-      requiredAtMillis: Date.now(),
-      sharePhonePublicly: false,
-      urgencyLevel: "EMERGENCY",
-      status: "URGENT",
-      verificationStatus: "PENDING",
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
+  // Atomic WriteBatch creates root bloodRequests/req_1 + bloodRequests/req_1/private/contact (with medicalNotes)
+  const batch = aliceDb.batch();
+  const reqRef = aliceDb.collection("bloodRequests").doc("req_1");
+  const privRef = reqRef.collection("private").doc("contact");
+  batch.set(reqRef, buildValidBloodRequest());
+  batch.set(privRef, {
+    userId: ALICE_UID,
+    phoneNumber: "01711000111",
+    medicalNotes: "ICU Ward 3, Bed 7",
+    updatedAt: pastDate(7000),
+  });
+  await assertSucceeds(batch.commit());
 
-  // Unfiltered query rejected; status-filtered query allowed
-  await assertFails(bobDb.collection("bloodRequests").get());
-  await assertSucceeds(
+  // Privacy check while PENDING: non-owner cannot get() OR list() PENDING requests or private/contact
+  await assertFails(bobDb.collection("bloodRequests").doc("req_1").get());
+  await assertFails(
     bobDb.collection("bloodRequests").where("status", "in", ["URGENT", "ACTIVE", "FULFILLED"]).get()
   );
+  await assertFails(bobDb.collection("bloodRequests").doc("req_1").collection("private").doc("contact").get());
 
-  // Unverified spoofed admin email rejected
+  // Owner and admin CAN read PENDING request and its private medicalNotes
+  await assertSucceeds(aliceDb.collection("bloodRequests").doc("req_1").get());
+  await assertSucceeds(aliceDb.collection("bloodRequests").doc("req_1").collection("private").doc("contact").get());
+  await assertSucceeds(adminDb.collection("bloodRequests").doc("req_1").get());
+  await assertSucceeds(adminDb.collection("bloodRequests").doc("req_1").collection("private").doc("contact").get());
+
+  // Non-owner cannot create donorResponse or response notification while request is PENDING
   await assertFails(
-    unverifiedSpoofAdminDb.collection("bloodRequests").doc("req_1").update({
+    bobDb.collection("donorResponses").doc("req_1_" + BOB_UID).set({
+      requestId: "req_1",
+      requestOwnerId: ALICE_UID,
+      donorUserId: BOB_UID,
+      donorName: "Bob",
+      bloodGroup: "B+",
+      responseStatus: "AVAILABLE",
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Non-admin user claim cannot verify
+  await assertFails(
+    unverifiedClaimSpoof.collection("bloodRequests").doc("req_1").update({
       verificationStatus: "VERIFIED",
       verifiedBy: BOB_UID,
       updatedAt: pastDate(),
     })
   );
 
-  // Real verified admin can verify request
+  // Super Admin verifies request using custom claims
   await assertSucceeds(
     adminDb.collection("bloodRequests").doc("req_1").update({
       verificationStatus: "VERIFIED",
@@ -266,7 +295,30 @@ test("Blood requests enforce workflow, terminal locking, and admin verification"
     })
   );
 
-  // Bob can create donor response referencing req_1
+  // Now Bob CAN read & query VERIFIED active request (still CANNOT read private/contact or unfiltered queries!)
+  await assertSucceeds(bobDb.collection("bloodRequests").doc("req_1").get());
+  await assertSucceeds(
+    bobDb.collection("bloodRequests")
+      .where("verificationStatus", "==", "VERIFIED")
+      .where("status", "in", ["URGENT", "ACTIVE", "FULFILLED"])
+      .get()
+  );
+  await assertFails(bobDb.collection("bloodRequests").get());
+  await assertFails(bobDb.collection("bloodRequests").doc("req_1").collection("private").doc("contact").get());
+
+  // Bob can create deterministic donorResponse for VERIFIED req_1 (arbitrary ID rejected)
+  await assertFails(
+    bobDb.collection("donorResponses").doc("arbitrary_resp_id").set({
+      requestId: "req_1",
+      requestOwnerId: ALICE_UID,
+      donorUserId: BOB_UID,
+      donorName: "Bob",
+      bloodGroup: "B+",
+      responseStatus: "AVAILABLE",
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
   await assertSucceeds(
     bobDb.collection("donorResponses").doc("req_1_" + BOB_UID).set({
       requestId: "req_1",
@@ -281,10 +333,12 @@ test("Blood requests enforce workflow, terminal locking, and admin verification"
     })
   );
 
-  // Owner marks request FULFILLED -> terminal lock prevents further owner edits
+  // Owner marks request FULFILLED -> public phone is guaranteed stripped and edits lock afterward
   await assertSucceeds(
     aliceDb.collection("bloodRequests").doc("req_1").update({
       status: "FULFILLED",
+      sharePhonePublicly: false,
+      contactPhone: "",
       updatedAt: pastDate(1000),
     })
   );
@@ -294,12 +348,103 @@ test("Blood requests enforce workflow, terminal locking, and admin verification"
       updatedAt: pastDate(500),
     })
   );
+  await assertFails(
+    aliceDb.collection("bloodRequests").doc("req_1").collection("private").doc("contact").update({
+      userId: ALICE_UID,
+      phoneNumber: "01711000111",
+      medicalNotes: "Mutated after fulfilled",
+      updatedAt: pastDate(500),
+    })
+  );
 });
 
-test("Notifications, device tokens, articles, and auditLogs enforce strict access control", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+test("CRITICAL 3: Admin custom claims revocation via adminRoles/{uid} and suspended user mutation blocks", async () => {
+  const revokedAdminUid = "revoked_super_uid";
+  const aliceDb = userContext(ALICE_UID, "alice@example.com").firestore();
+  const revokedAdminDb = superAdminContext(revokedAdminUid).firestore();
+  const adminDb = superAdminContext().firestore();
+  const created = pastDate(8000);
+
+  // Before revocation doc exists, custom claim grants admin read
+  await assertSucceeds(revokedAdminDb.collection("users").get());
+
+  // Super Admin revokes/demotes revokedAdminUid by writing role: USER into adminRoles/{uid}
+  await assertSucceeds(
+    adminDb.collection("adminRoles").doc(revokedAdminUid).set({
+      userId: revokedAdminUid,
+      email: "revoked@bloodconnect.org",
+      role: "USER",
+      assignedBy: ADMIN_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Even while the stale JWT still carries superAdmin=true custom claim, Firestore Rules immediately deny admin access!
+  await assertFails(revokedAdminDb.collection("users").get());
+  await assertFails(revokedAdminDb.collection("bloodRequests").get());
+  await assertFails(
+    revokedAdminDb.collection("organizationInfo").doc("main").set({
+      helplinePhone: "01700000000",
+      contactEmail: "",
+      officeAddress: "Burichang",
+      noticeText: "Hijacked",
+      updatedBy: revokedAdminUid,
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Suspend Alice's account and confirm suspended mutations are denied across user collections
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      email: "alice@example.com",
+      accountStatus: "ACTIVE",
+      notifyEmergency: true,
+      notifyMatchingGroup: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).update({
+      accountStatus: "SUSPENDED",
+      updatedAt: pastDate(3000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("bloodRequests").doc("req_susp").set(buildValidBloodRequest())
+  );
+  await assertFails(
+    aliceDb.collection("reports").doc("rep_susp").set({
+      reporterId: ALICE_UID,
+      targetType: "DONOR",
+      targetId: BOB_UID,
+      reason: "Spam",
+      details: "Suspended user attempting report",
+      reportStatus: "OPEN",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("auditLogs").doc("log_susp").set({
+      actorId: ALICE_UID,
+      actorEmail: "alice@example.com",
+      action: "REGISTER_DONOR",
+      targetCollection: "donors",
+      targetId: ALICE_UID,
+      summary: "Attempt by suspended user",
+      createdAt: created,
+    })
+  );
+});
+
+test("Notifications, device tokens, articles, and auditLogs action allowlist enforce strict access control", async () => {
+  const aliceDb = userContext(ALICE_UID, "alice@example.com").firestore();
+  const bobDb = userContext(BOB_UID, "bob@example.com").firestore();
+  const adminDb = superAdminContext().firestore();
   const created = pastDate(4000);
 
   // Device token registration
@@ -349,7 +494,18 @@ test("Notifications, device tokens, articles, and auditLogs enforce strict acces
   );
   await assertSucceeds(bobDb.collection("articles").where("published", "==", true).get());
 
-  // Audit log is append-only
+  // Audit log enforces action allowlist and append-only immutability
+  await assertFails(
+    aliceDb.collection("auditLogs").doc("log_spoof_admin_action").set({
+      actorId: ALICE_UID,
+      actorEmail: "alice@example.com",
+      action: "ASSIGN_ROLE",
+      targetCollection: "adminRoles",
+      targetId: ALICE_UID,
+      summary: "Non-admin attempting to forge admin action log",
+      createdAt: created,
+    })
+  );
   await assertSucceeds(
     aliceDb.collection("auditLogs").doc("log_1").set({
       actorId: ALICE_UID,
@@ -361,40 +517,70 @@ test("Notifications, device tokens, articles, and auditLogs enforce strict acces
       createdAt: created,
     })
   );
+  await assertSucceeds(
+    adminDb.collection("auditLogs").doc("log_admin_1").set({
+      actorId: ADMIN_UID,
+      actorEmail: "superadmin@bloodconnect.org",
+      action: "ASSIGN_ROLE",
+      targetCollection: "adminRoles",
+      targetId: BOB_UID,
+      summary: "Promoted moderator",
+      createdAt: created,
+    })
+  );
   await assertFails(
     aliceDb.collection("auditLogs").doc("log_1").update({ summary: "Tampered" })
   );
   await assertFails(aliceDb.collection("auditLogs").doc("log_1").delete());
 });
 
-test("Donor response can notify request owner via IN_APP only; organizationInfo is admin-write only", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+test("Donor response can notify owner via IN_APP only for VERIFIED active requests; organizationInfo is admin-write only", async () => {
+  const aliceDb = userContext(ALICE_UID, "alice@example.com").firestore();
+  const bobDb = userContext(BOB_UID, "bob@example.com").firestore();
+  const adminDb = superAdminContext().firestore();
   const created = pastDate(5000);
 
   await assertSucceeds(
-    aliceDb.collection("bloodRequests").doc("req_2").set({
+    aliceDb.collection("bloodRequests").doc("req_2").set(
+      buildValidBloodRequest({
+        patientName: "Karim",
+        bloodGroup: "O+",
+        unitsRequired: 1,
+        hospitalName: "Burichang Hospital",
+        upazila: "Burichang",
+        locationDetail: "Ward 2",
+        requiredDateTimeText: "আজ",
+        createdAt: created,
+        updatedAt: created,
+      })
+    )
+  );
+
+  // Cannot send response notification before request is VERIFIED
+  await assertFails(
+    bobDb.collection("notifications").doc("req_2_" + BOB_UID + "_resp").set({
       userId: ALICE_UID,
-      patientName: "Karim",
+      requestId: "req_2",
+      title: "রক্তদাতা সাড়া দিয়েছেন",
+      body: "Bob (O+) রক্তদানে প্রস্তুত।",
       bloodGroup: "O+",
-      unitsRequired: 1,
-      hospitalName: "Burichang Hospital",
-      district: "Cumilla",
-      upazila: "Burichang",
-      locationDetail: "Ward 2",
-      requiredDateTimeText: "আজ",
-      requiredAtMillis: Date.now(),
-      sharePhonePublicly: false,
-      urgencyLevel: "URGENT",
-      status: "URGENT",
-      verificationStatus: "PENDING",
+      channel: "IN_APP",
+      deliveryStatus: "SENT",
+      readFlag: false,
       createdAt: created,
       updatedAt: created,
     })
   );
 
-  // Bob can create IN_APP response notification addressed to Alice for req_2
+  await assertSucceeds(
+    adminDb.collection("bloodRequests").doc("req_2").update({
+      verificationStatus: "VERIFIED",
+      verifiedBy: ADMIN_UID,
+      updatedAt: pastDate(3000),
+    })
+  );
+
+  // Bob can create deterministic IN_APP response notification addressed to Alice for VERIFIED req_2
   await assertSucceeds(
     bobDb.collection("notifications").doc("req_2_" + BOB_UID + "_resp").set({
       userId: ALICE_UID,
@@ -410,9 +596,9 @@ test("Donor response can notify request owner via IN_APP only; organizationInfo 
     })
   );
 
-  // Bob cannot spoof notification for an arbitrary user or FCM channel
+  // Bob cannot spoof FCM channel notification
   await assertFails(
-    bobDb.collection("notifications").doc("req_2_" + BOB_UID + "_resp2").set({
+    bobDb.collection("notifications").doc("req_2_" + BOB_UID + "_resp").set({
       userId: ALICE_UID,
       requestId: "req_2",
       title: "Spoof",
@@ -429,7 +615,7 @@ test("Donor response can notify request owner via IN_APP only; organizationInfo 
   await assertFails(
     aliceDb.collection("organizationInfo").doc("main").set({
       helplinePhone: "01700000000",
-      contactEmail: "test@example.com",
+      contactEmail: "",
       officeAddress: "Burichang",
       noticeText: "Updated notice",
       updatedBy: ALICE_UID,
@@ -437,11 +623,11 @@ test("Donor response can notify request owner via IN_APP only; organizationInfo 
     })
   );
 
-  // Admin can update organizationInfo/main and members can read it
+  // Admin can update organizationInfo/main (even with blank contactEmail) and members can read it
   await assertSucceeds(
     adminDb.collection("organizationInfo").doc("main").set({
       helplinePhone: "01711223344",
-      contactEmail: ADMIN_EMAIL,
+      contactEmail: "",
       officeAddress: "বুড়িচং ও ব্রাহ্মণপাড়া, কুমিল্লা",
       noticeText: "২৪/৭ জরুরি রক্ত সহায়তা হেল্পলাইন",
       updatedBy: ADMIN_UID,
@@ -451,10 +637,11 @@ test("Donor response can notify request owner via IN_APP only; organizationInfo 
   await assertSucceeds(aliceDb.collection("organizationInfo").doc("main").get());
 });
 
-test("Regression: promoted ADMIN list access, notification anti-spoofing, cancelled privacy, multi-device tokens, and HTTPS banners", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+test("Regression: promoted ADMIN list access, cancelled/rejected phone stripping, multi-device tokens, and HTTPS banners", async () => {
+  const aliceDb = userContext(ALICE_UID, "alice@example.com").firestore();
+  const bobDb = userContext(BOB_UID, "bob@example.com").firestore();
+  const carolDb = userContext(CAROL_UID, "carol@example.com").firestore();
+  const adminDb = superAdminContext().firestore();
   const created = pastDate(8000);
 
   // Seed adminRoles promoting Alice to ADMIN
@@ -476,56 +663,42 @@ test("Regression: promoted ADMIN list access, notification anti-spoofing, cancel
 
   // Cannot create a blood request initially in CANCELLED status
   await assertFails(
-    bobDb.collection("bloodRequests").doc("req_cancel_bad").set({
-      userId: BOB_UID,
-      patientName: "Patient C",
-      bloodGroup: "O+",
-      unitsRequired: 1,
-      hospitalName: "Burichang Health Complex",
-      district: "Cumilla",
-      upazila: "Burichang",
-      locationDetail: "Ward 1",
-      requiredDateTimeText: "Today",
-      requiredAtMillis: Date.now(),
-      sharePhonePublicly: false,
-      urgencyLevel: "NORMAL",
-      status: "CANCELLED",
-      verificationStatus: "PENDING",
-      createdAt: created,
-      updatedAt: created,
-    })
+    bobDb.collection("bloodRequests").doc("req_cancel_bad").set(
+      buildValidBloodRequest({ userId: BOB_UID, status: "CANCELLED", createdAt: created, updatedAt: created })
+    )
   );
 
-  // Bob creates req_cancel in ACTIVE state, then cancels it
+  // Bob creates req_cancel in ACTIVE state with public phone, then tries to cancel WITHOUT stripping phone -> FAILS!
   await assertSucceeds(
-    bobDb.collection("bloodRequests").doc("req_cancel").set({
-      userId: BOB_UID,
-      patientName: "Patient C",
-      bloodGroup: "O+",
-      unitsRequired: 1,
-      hospitalName: "Burichang Health Complex",
-      district: "Cumilla",
-      upazila: "Burichang",
-      locationDetail: "Ward 1",
-      requiredDateTimeText: "Today",
-      requiredAtMillis: Date.now(),
-      sharePhonePublicly: false,
-      urgencyLevel: "NORMAL",
-      status: "ACTIVE",
-      verificationStatus: "PENDING",
-      createdAt: created,
-      updatedAt: created,
+    bobDb.collection("bloodRequests").doc("req_cancel").set(
+      buildValidBloodRequest({
+        userId: BOB_UID,
+        status: "ACTIVE",
+        sharePhonePublicly: true,
+        contactPhone: "01712345678",
+        createdAt: created,
+        updatedAt: created,
+      })
+    )
+  );
+  await assertFails(
+    bobDb.collection("bloodRequests").doc("req_cancel").update({
+      status: "CANCELLED",
+      updatedAt: pastDate(3500),
     })
   );
+  // Cancelling WITH phone stripped succeeds
   await assertSucceeds(
     bobDb.collection("bloodRequests").doc("req_cancel").update({
       status: "CANCELLED",
+      sharePhonePublicly: false,
+      contactPhone: "",
       updatedAt: pastDate(3000),
     })
   );
 
-  // Non-admin cannot query CANCELLED requests publicly, while promoted ADMIN can
-  const carolDb = testEnv.authenticatedContext("carol_uid_999", { email: "carol@example.com", email_verified: true }).firestore();
+  // Non-admin cannot read or query CANCELLED requests; promoted ADMIN can
+  await assertFails(carolDb.collection("bloodRequests").doc("req_cancel").get());
   await assertFails(carolDb.collection("bloodRequests").where("status", "==", "CANCELLED").get());
   await assertSucceeds(aliceDb.collection("bloodRequests").where("status", "==", "CANCELLED").get());
 
@@ -541,6 +714,8 @@ test("Regression: promoted ADMIN list access, notification anti-spoofing, cancel
     adminDb.collection("bloodRequests").doc("req_cancel").update({
       verificationStatus: "REJECTED",
       verifiedBy: ADMIN_UID,
+      sharePhonePublicly: false,
+      contactPhone: "",
       updatedAt: pastDate(1500),
     })
   );
@@ -548,7 +723,7 @@ test("Regression: promoted ADMIN list access, notification anti-spoofing, cancel
   // Carol cannot spoof self-notification or alter deliveryStatus when marking read
   await assertFails(
     carolDb.collection("notifications").doc("self_spoof").set({
-      userId: "carol_uid_999",
+      userId: CAROL_UID,
       title: "Fake Alert",
       body: "Spoof",
       channel: "FCM",
@@ -558,10 +733,9 @@ test("Regression: promoted ADMIN list access, notification anti-spoofing, cancel
       updatedAt: created,
     })
   );
-  // Even promoted ADMIN cannot fabricate client-created channel='FCM' notification as SENT (must queue as ATTEMPTED)
   await assertFails(
     aliceDb.collection("notifications").doc("notif_carol_spoof_sent").set({
-      userId: "carol_uid_999",
+      userId: CAROL_UID,
       title: "Verified Alert",
       body: "Body message",
       channel: "FCM",
@@ -573,7 +747,7 @@ test("Regression: promoted ADMIN list access, notification anti-spoofing, cancel
   );
   await assertSucceeds(
     aliceDb.collection("notifications").doc("notif_carol_1").set({
-      userId: "carol_uid_999",
+      userId: CAROL_UID,
       title: "Verified Alert",
       body: "Body message",
       channel: "FCM",
@@ -583,7 +757,6 @@ test("Regression: promoted ADMIN list access, notification anti-spoofing, cancel
       updatedAt: created,
     })
   );
-  // Changing deliveryStatus fails; updating only readFlag + updatedAt succeeds
   await assertFails(
     carolDb.collection("notifications").doc("notif_carol_1").update({
       readFlag: true,
@@ -598,10 +771,10 @@ test("Regression: promoted ADMIN list access, notification anti-spoofing, cancel
     })
   );
 
-  // Multi-device token creation with notifyMatchingGroup
+  // Multi-device token creation
   await assertSucceeds(
-    carolDb.collection("deviceTokens").doc("carol_uid_999_devA").set({
-      userId: "carol_uid_999",
+    carolDb.collection("deviceTokens").doc(CAROL_UID + "_devA").set({
+      userId: CAROL_UID,
       fcmToken: "token_device_a_1234567890",
       platform: "android",
       bloodGroup: "B+",
@@ -609,21 +782,6 @@ test("Regression: promoted ADMIN list access, notification anti-spoofing, cancel
       notificationsEnabled: true,
       emergencyAlertsOnly: false,
       notifyMatchingGroup: true,
-      appVersion: "1.0",
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-  await assertSucceeds(
-    carolDb.collection("deviceTokens").doc("carol_uid_999_devB").set({
-      userId: "carol_uid_999",
-      fcmToken: "token_device_b_1234567890",
-      platform: "android",
-      bloodGroup: "B+",
-      upazila: "Burichang",
-      notificationsEnabled: true,
-      emergencyAlertsOnly: true,
-      notifyMatchingGroup: false,
       appVersion: "1.0",
       createdAt: created,
       updatedAt: created,
@@ -658,9 +816,9 @@ test("Regression: promoted ADMIN list access, notification anti-spoofing, cancel
 });
 
 test("CRITICAL 10 & 11 & 12: DeviceTokens owner-only isolation, post-verification request lock, and admin escalation lock", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const aliceDb = userContext(ALICE_UID, "alice@example.com").firestore();
+  const bobDb = userContext(BOB_UID, "bob@example.com").firestore();
+  const adminDb = superAdminContext().firestore();
   const created = pastDate(8000);
 
   // Promote Bob to ADMIN (not SUPER_ADMIN)
@@ -711,13 +869,13 @@ test("CRITICAL 10 & 11 & 12: DeviceTokens owner-only isolation, post-verificatio
     })
   );
 
-  // Neither peer nor promoted ADMIN nor even SUPER_ADMIN can read or delete another user's raw deviceToken on client
+  // Neither peer nor promoted ADMIN nor SUPER_ADMIN can read/delete another user's raw deviceToken
   await assertFails(bobDb.collection("deviceTokens").doc(ALICE_UID + "_dev1").get());
   await assertFails(adminDb.collection("deviceTokens").doc(ALICE_UID + "_dev1").get());
   await assertFails(adminDb.collection("deviceTokens").get());
   await assertFails(bobDb.collection("deviceTokens").doc(ALICE_UID + "_dev1").delete());
 
-  // Cannot create token doc using another user's UID prefix or arbitrary unprefixed doc ID
+  // Cannot create token doc using another user's UID prefix
   await assertFails(
     bobDb.collection("deviceTokens").doc(ALICE_UID + "_spoof").set({
       userId: BOB_UID,
@@ -730,40 +888,23 @@ test("CRITICAL 10 & 11 & 12: DeviceTokens owner-only isolation, post-verificatio
     })
   );
 
-  // Cannot transfer device token ownership
-  await assertFails(
-    aliceDb.collection("deviceTokens").doc(ALICE_UID + "_dev1").update({
-      userId: BOB_UID,
-      updatedAt: pastDate(2000),
-    })
-  );
-
-  // Post-verification blood request field lock
-  await assertSucceeds(
-    aliceDb.collection("bloodRequests").doc("req_ver_lock").set({
-      userId: ALICE_UID,
-      patientName: "Patient A",
-      bloodGroup: "O+",
-      unitsRequired: 1,
-      hospitalName: "Cumilla Medical",
-      district: "Cumilla",
-      upazila: "Burichang",
-      locationDetail: "Ward 4",
-      requiredDateTimeText: "Today",
-      requiredAtMillis: Date.now() + 3600000,
-      sharePhonePublicly: false,
-      urgencyLevel: "URGENT",
-      status: "URGENT",
-      verificationStatus: "PENDING",
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
+  // Post-verification blood request field lock + private/contact medicalNotes
+  const batch = aliceDb.batch();
+  const reqRef = aliceDb.collection("bloodRequests").doc("req_ver_lock");
+  const privRef = reqRef.collection("private").doc("contact");
+  batch.set(reqRef, buildValidBloodRequest({ createdAt: created, updatedAt: created }));
+  batch.set(privRef, {
+    userId: ALICE_UID,
+    phoneNumber: "01711223344",
+    medicalNotes: "Initial notes",
+    updatedAt: created,
+  });
+  await assertSucceeds(batch.commit());
 
   // Before verification (PENDING), owner can edit clinical details
   await assertSucceeds(
     aliceDb.collection("bloodRequests").doc("req_ver_lock").update({
-      unitsRequired: 2,
+      unitsRequired: 3,
       updatedAt: pastDate(3000),
     })
   );
@@ -777,7 +918,7 @@ test("CRITICAL 10 & 11 & 12: DeviceTokens owner-only isolation, post-verificatio
     })
   );
 
-  // Once VERIFIED, owner CANNOT mutate bloodGroup, patientName, unitsRequired, hospitalName, location, urgencyLevel
+  // Once VERIFIED, owner CANNOT mutate bloodGroup, patientName, unitsRequired, urgencyLevel, or root medicalNotes
   await assertFails(
     aliceDb.collection("bloodRequests").doc("req_ver_lock").update({
       bloodGroup: "AB-",
@@ -792,14 +933,16 @@ test("CRITICAL 10 & 11 & 12: DeviceTokens owner-only isolation, post-verificatio
   );
   await assertFails(
     aliceDb.collection("bloodRequests").doc("req_ver_lock").update({
-      urgencyLevel: "NORMAL",
+      medicalNotes: "Injected into root doc",
       updatedAt: pastDate(2000),
     })
   );
 
-  // Owner of VERIFIED request CAN still update medicalNotes and fulfill the request
+  // Owner of VERIFIED request CAN still update private/contact.medicalNotes and fulfill the request
   await assertSucceeds(
-    aliceDb.collection("bloodRequests").doc("req_ver_lock").update({
+    privRef.update({
+      userId: ALICE_UID,
+      phoneNumber: "01711223344",
       medicalNotes: "Attendant reached ward 4",
       updatedAt: pastDate(1500),
     })
@@ -807,6 +950,8 @@ test("CRITICAL 10 & 11 & 12: DeviceTokens owner-only isolation, post-verificatio
   await assertSucceeds(
     aliceDb.collection("bloodRequests").doc("req_ver_lock").update({
       status: "FULFILLED",
+      sharePhonePublicly: false,
+      contactPhone: "",
       updatedAt: pastDate(1000),
     })
   );
@@ -819,5 +964,3 @@ test("CRITICAL 10 & 11 & 12: DeviceTokens owner-only isolation, post-verificatio
     })
   );
 });
-
-

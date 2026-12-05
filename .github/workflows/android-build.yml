@@ -162,6 +162,7 @@ jobs:
           npm --prefix functions install --no-audit --no-fund
           node --check functions/index.js
           node --check functions/helpers.js
+          node --check scripts/bootstrap-super-admin.js
           node --test functions/test/*.test.js
 
       - name: Run Firestore Security Rules unit tests

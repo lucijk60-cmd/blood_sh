@@ -20,6 +20,7 @@ import com.example.model.DonorResponseStatus
 import com.example.model.NotificationItem
 import com.example.model.OrganizationInfo
 import com.example.model.PreferredContactMethod
+import com.example.model.PrivateContact
 import com.example.model.RequestStatus
 import com.example.model.UrgencyLevel
 import com.example.model.UserProfile
@@ -66,7 +67,7 @@ class BloodConnectViewModel(
     .stateIn(
       viewModelScope,
       SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-      if (userRepo.isBootstrappedAdmin()) UserRole.SUPER_ADMIN else UserRole.USER,
+      UserRole.USER,
     )
 
   val feedRequestsState: StateFlow<UiState<List<BloodRequest>>> = requestRepo.observeFeedRequests()
@@ -163,6 +164,11 @@ class BloodConnectViewModel(
   suspend fun loadPrivateRequestPhone(requestId: String): String? =
     requestRepo.getPrivateRequestContact(requestId)
 
+  suspend fun loadPrivateRequestDetails(requestId: String): PrivateContact? =
+    requestRepo.getPrivateRequestDetails(requestId)
+
+  fun newDraftRequestId(): String = requestRepo.allocateRequestId()
+
   suspend fun prepareSignOutCleanup(context: Context) {
     FcmTokenManager.unregisterOnSignOut(context.applicationContext, userRepo)
   }
@@ -236,6 +242,7 @@ class BloodConnectViewModel(
     sharePhonePublicly: Boolean,
     urgencyLevel: UrgencyLevel,
     medicalNotes: String,
+    draftRequestId: String? = null,
     onSuccess: (String) -> Unit,
   ) {
     viewModelScope.launch {
@@ -254,6 +261,7 @@ class BloodConnectViewModel(
         sharePhonePublicly = sharePhonePublicly,
         urgencyLevel = urgencyLevel,
         medicalNotes = medicalNotes,
+        draftRequestId = draftRequestId,
       )
       _isBusy.value = false
       result.fold(

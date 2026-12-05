@@ -38,6 +38,10 @@ class BloodRequestRepository(
     )
   )
 
+  private val validIdRegex = Regex("^[a-zA-Z0-9_-]{1,128}$")
+
+  fun allocateRequestId(): String = db.collection("bloodRequests").document().id
+
   private fun requireUserId(): String =
     auth.currentUser?.uid
       ?: throw IllegalStateException("অনুরোধ করতে অনুগ্রহ করে গুগল দিয়ে সাইন-ইন করুন।")
@@ -47,6 +51,7 @@ class BloodRequestRepository(
     val path = "bloodRequests"
     emitAll(
       db.collection(path)
+        .whereEqualTo("verificationStatus", VerificationStatus.VERIFIED.raw)
         .whereIn("status", listOf("URGENT", "ACTIVE", "FULFILLED"))
         .limit(100)
         .snapshots()
@@ -131,7 +136,7 @@ class BloodRequestRepository(
   }
 
   fun observeRequestById(requestId: String): Flow<BloodRequest?> = flow {
-    if (requestId.isBlank()) {
+    if (!validIdRegex.matches(requestId)) {
       emit(null)
       return@flow
     }
@@ -158,13 +163,14 @@ class BloodRequestRepository(
     )
   }
 
-  suspend fun getPrivateRequestContact(requestId: String): String? {
+  suspend fun getPrivateRequestDetails(requestId: String): PrivateContact? {
+    if (!validIdRegex.matches(requestId)) return null
     val uid = auth.currentUser?.uid ?: return null
     val path = "bloodRequests/$requestId/private/contact"
     return try {
       val snap = db.collection("bloodRequests").document(requestId)
         .collection("private").document("contact").get().await()
-      snap.toObject(PrivateContact::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.phoneNumber
+      snap.toObject(PrivateContact::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -174,6 +180,9 @@ class BloodRequestRepository(
       null
     }
   }
+
+  suspend fun getPrivateRequestContact(requestId: String): String? =
+    getPrivateRequestDetails(requestId)?.phoneNumber
 
   fun observeResponsesForMyRequest(requestId: String, ownerUid: String): Flow<List<DonorResponse>> = flow {
     if (requestId.isBlank() || ownerUid.isBlank()) {
@@ -243,13 +252,19 @@ class BloodRequestRepository(
     sharePhonePublicly: Boolean,
     urgencyLevel: UrgencyLevel,
     medicalNotes: String,
+    draftRequestId: String? = null,
   ): Result<String> {
     val uid = try {
       requireUserId()
     } catch (e: Exception) {
       return Result.failure(e)
     }
-    val docRef = db.collection("bloodRequests").document()
+    val cleanDraftId = draftRequestId?.trim()?.takeIf { validIdRegex.matches(it) }
+    val docRef = if (cleanDraftId != null) {
+      db.collection("bloodRequests").document(cleanDraftId)
+    } else {
+      db.collection("bloodRequests").document()
+    }
     val path = docRef.path
     return try {
       val cleanPatient = patientName.trim()
@@ -257,7 +272,7 @@ class BloodRequestRepository(
       val cleanHospital = hospitalName.trim()
       val cleanLocation = locationDetail.trim()
       val cleanDateTime = requiredDateTimeText.trim()
-      val cleanNotes = medicalNotes.trim()
+      val cleanNotes = medicalNotes.trim().take(400)
       val cleanPhone = BanglaUtils.sanitizePhone(contactPhone)
       val units = BanglaUtils.parsePositiveInt(unitsInput)
         ?: return Result.failure(IllegalArgumentException("ব্যাগের সংখ্যা ১ থেকে ১০ এর মধ্যে হতে হবে।"))
@@ -274,6 +289,14 @@ class BloodRequestRepository(
       require(cleanDateTime.length in 2..60) { "প্রয়োজনীয় সময় উল্লেখ করুন।" }
       require(requiredAtMillis > 0L) { "প্রয়োজনের সঠিক সময় বা তারিখ নির্ধারণ করুন।" }
       require(BanglaUtils.isValidBangladeshPhone(cleanPhone)) { "সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন।" }
+
+      // Idempotent retry check: if a previous attempt timed out after server commit, return existing request cleanly.
+      if (cleanDraftId != null) {
+        val preExisting = runCatching { docRef.get().await() }.getOrNull()
+        if (preExisting != null && preExisting.exists() && preExisting.getString("userId") == uid) {
+          return Result.success(docRef.id)
+        }
+      }
 
       // Duplicate & spam rate-limit protection against user's recent requests
       val existingMine = db.collection("bloodRequests")
@@ -304,14 +327,14 @@ class BloodRequestRepository(
       }
 
       val initialStatus = if (urgencyLevel == UrgencyLevel.EMERGENCY) RequestStatus.URGENT.raw else RequestStatus.ACTIVE.raw
-      val payload = buildMap<String, Any> {
+      val publicPayload = buildMap<String, Any> {
         put("userId", uid)
         put("patientName", cleanPatient)
         put("bloodGroup", cleanBloodGroup)
         put("unitsRequired", units.toLong())
         put("hospitalName", cleanHospital)
-        put("district", district.trim().take(60))
-        put("upazila", upazila.trim().take(60))
+        put("district", cleanDistrict.take(60))
+        put("upazila", cleanUpazila.take(60))
         put("locationDetail", cleanLocation)
         put("requiredDateTimeText", cleanDateTime)
         put("requiredAtMillis", requiredAtMillis)
@@ -320,35 +343,44 @@ class BloodRequestRepository(
           put("contactPhone", cleanPhone)
         }
         put("urgencyLevel", urgencyLevel.raw)
-        if (cleanNotes.isNotEmpty()) {
-          put("medicalNotes", cleanNotes.take(400))
-        }
         put("status", initialStatus)
         put("verificationStatus", VerificationStatus.PENDING.raw)
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())
       }
 
-      docRef.set(payload).await()
-      docRef.collection("private").document("contact").set(
-        mapOf(
-          "userId" to uid,
-          "phoneNumber" to cleanPhone,
-          "updatedAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      val privatePayload = buildMap<String, Any> {
+        put("userId", uid)
+        put("phoneNumber", cleanPhone)
+        if (cleanNotes.isNotEmpty()) {
+          put("medicalNotes", cleanNotes)
+        }
+        put("updatedAt", FieldValue.serverTimestamp())
+      }
 
-      db.collection("auditLogs").document().set(
-        mapOf(
-          "actorId" to uid,
-          "actorEmail" to (auth.currentUser?.email ?: uid),
-          "action" to "CREATE_REQUEST",
-          "targetCollection" to "bloodRequests",
-          "targetId" to docRef.id,
-          "summary" to "$cleanBloodGroup ($units bag) at $cleanHospital",
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      // Atomic batch write: public request + owner/admin-only private contact & medicalNotes
+      val batch = db.batch()
+      batch.set(docRef, publicPayload)
+      batch.set(docRef.collection("private").document("contact"), privatePayload)
+      batch.commit().await()
+
+      // Best-effort audit logging: never fail request creation after atomic batch commits
+      runCatching {
+        db.collection("auditLogs").document().set(
+          mapOf(
+            "actorId" to uid,
+            "actorEmail" to (auth.currentUser?.email ?: uid),
+            "action" to "CREATE_REQUEST",
+            "targetCollection" to "bloodRequests",
+            "targetId" to docRef.id,
+            "summary" to "$cleanBloodGroup ($units bag) at $cleanHospital",
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }.onFailure { err ->
+        if (err is CancellationException) throw err
+        handleFirestoreError(err, OperationType.CREATE, "auditLogs")
+      }
 
       Result.success(docRef.id)
     } catch (e: CancellationException) {
@@ -363,7 +395,7 @@ class BloodRequestRepository(
     val uid = requireUserId()
     val path = "bloodRequests/$requestId"
     return try {
-      require(requestId.isNotBlank())
+      require(validIdRegex.matches(requestId)) { "অবৈধ অনুরোধ আইডি।" }
       val docRef = db.collection("bloodRequests").document(requestId)
       db.runTransaction { tx ->
         val snap = tx.get(docRef)
@@ -372,26 +404,33 @@ class BloodRequestRepository(
         if (currentStatus == RequestStatus.FULFILLED.raw || currentStatus == RequestStatus.CANCELLED.raw) {
           throw IllegalStateException("সম্পন্ন বা বাতিল হওয়া অনুরোধ আর পরিবর্তন করা যায় না।")
         }
-        tx.update(
-          docRef,
-          mapOf(
-            "status" to newStatus.raw,
-            "updatedAt" to FieldValue.serverTimestamp(),
-          )
-        )
+        val updates = buildMap<String, Any> {
+          put("status", newStatus.raw)
+          if (newStatus == RequestStatus.CANCELLED || newStatus == RequestStatus.FULFILLED) {
+            put("sharePhonePublicly", false)
+            put("contactPhone", "")
+          }
+          put("updatedAt", FieldValue.serverTimestamp())
+        }
+        tx.update(docRef, updates)
       }.await()
 
-      db.collection("auditLogs").document().set(
-        mapOf(
-          "actorId" to uid,
-          "actorEmail" to (auth.currentUser?.email ?: uid),
-          "action" to "UPDATE_REQUEST_STATUS_${newStatus.raw}",
-          "targetCollection" to "bloodRequests",
-          "targetId" to requestId,
-          "summary" to "Request marked ${newStatus.raw}",
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      runCatching {
+        db.collection("auditLogs").document().set(
+          mapOf(
+            "actorId" to uid,
+            "actorEmail" to (auth.currentUser?.email ?: uid),
+            "action" to "UPDATE_REQUEST_STATUS_${newStatus.raw}",
+            "targetCollection" to "bloodRequests",
+            "targetId" to requestId,
+            "summary" to "Request marked ${newStatus.raw}",
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }.onFailure { err ->
+        if (err is CancellationException) throw err
+        handleFirestoreError(err, OperationType.CREATE, "auditLogs")
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -414,6 +453,7 @@ class BloodRequestRepository(
     val uid = requireUserId()
     val path = "bloodRequests/$requestId"
     return try {
+      require(validIdRegex.matches(requestId)) { "অবৈধ অনুরোধ আইডি।" }
       val units = BanglaUtils.parsePositiveInt(unitsInput)
         ?: return Result.failure(IllegalArgumentException("সঠিক ব্যাগ সংখ্যা লিখুন (১-১০)।"))
       require(patientName.trim().length in 2..100) { "রোগীর নাম ২ থেকে ১০০ অক্ষরের মধ্যে হতে হবে।" }
@@ -422,10 +462,14 @@ class BloodRequestRepository(
       require(locationDetail.trim().length in 2..150) { "ওয়ার্ড বা ঠিকানা কমপক্ষে ২ অক্ষরের হতে হবে।" }
       require(requiredDateTimeText.trim().length in 2..60) { "প্রয়োজনের সময় উল্লেখ করুন।" }
 
+      val cleanNotes = medicalNotes.trim().take(400)
       val docRef = db.collection("bloodRequests").document(requestId)
+      val privateRef = docRef.collection("private").document("contact")
+
       db.runTransaction { tx ->
         val snap = tx.get(docRef)
         if (!snap.exists()) throw IllegalStateException("অনুরোধটি পাওয়া যায়নি।")
+        val privSnap = tx.get(privateRef)
         val currentStatus = snap.getString("status")
         if (currentStatus == RequestStatus.FULFILLED.raw || currentStatus == RequestStatus.CANCELLED.raw) {
           throw IllegalStateException("সম্পন্ন বা বাতিল অনুরোধ সম্পাদনা করা যাবে না।")
@@ -434,16 +478,7 @@ class BloodRequestRepository(
         if (verificationStatus == VerificationStatus.REJECTED.raw) {
           throw IllegalStateException("প্রত্যাখ্যাত অনুরোধ সম্পাদনা করা যাবে না।")
         }
-        if (verificationStatus == VerificationStatus.VERIFIED.raw) {
-          // Verified requests lock patient/hospital/units/urgency fields per Firestore rules
-          tx.update(
-            docRef,
-            mapOf(
-              "medicalNotes" to medicalNotes.trim().take(400),
-              "updatedAt" to FieldValue.serverTimestamp(),
-            )
-          )
-        } else {
+        if (verificationStatus != VerificationStatus.VERIFIED.raw) {
           val nextStatus = if (urgencyLevel == UrgencyLevel.EMERGENCY) {
             RequestStatus.URGENT.raw
           } else {
@@ -459,24 +494,37 @@ class BloodRequestRepository(
               "requiredDateTimeText" to requiredDateTimeText.trim(),
               "urgencyLevel" to urgencyLevel.raw,
               "status" to nextStatus,
-              "medicalNotes" to medicalNotes.trim().take(400),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+        }
+        if (privSnap.exists()) {
+          tx.update(
+            privateRef,
+            mapOf(
+              "medicalNotes" to cleanNotes,
               "updatedAt" to FieldValue.serverTimestamp(),
             )
           )
         }
       }.await()
 
-      db.collection("auditLogs").document().set(
-        mapOf(
-          "actorId" to uid,
-          "actorEmail" to (auth.currentUser?.email ?: uid),
-          "action" to "EDIT_REQUEST",
-          "targetCollection" to "bloodRequests",
-          "targetId" to requestId,
-          "summary" to "Edited request details",
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      runCatching {
+        db.collection("auditLogs").document().set(
+          mapOf(
+            "actorId" to uid,
+            "actorEmail" to (auth.currentUser?.email ?: uid),
+            "action" to "EDIT_REQUEST",
+            "targetCollection" to "bloodRequests",
+            "targetId" to requestId,
+            "summary" to "Edited request details",
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }.onFailure { err ->
+        if (err is CancellationException) throw err
+        handleFirestoreError(err, OperationType.CREATE, "auditLogs")
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -498,32 +546,39 @@ class BloodRequestRepository(
     val adminUid = requireUserId()
     val path = "bloodRequests/$requestId"
     return try {
-      require(requestId.isNotBlank())
+      require(validIdRegex.matches(requestId)) { "অবৈধ অনুরোধ আইডি।" }
       val reqDocRef = db.collection("bloodRequests").document(requestId)
       db.runTransaction { tx ->
         val snap = tx.get(reqDocRef)
         if (!snap.exists()) throw IllegalStateException("অনুরোধটি পাওয়া যায়নি।")
-        tx.update(
-          reqDocRef,
-          mapOf(
-            "verificationStatus" to verificationStatus.raw,
-            "verifiedBy" to adminUid,
-            "updatedAt" to FieldValue.serverTimestamp(),
-          )
-        )
+        val updates = buildMap<String, Any> {
+          put("verificationStatus", verificationStatus.raw)
+          put("verifiedBy", adminUid)
+          if (verificationStatus == VerificationStatus.REJECTED) {
+            put("sharePhonePublicly", false)
+            put("contactPhone", "")
+          }
+          put("updatedAt", FieldValue.serverTimestamp())
+        }
+        tx.update(reqDocRef, updates)
       }.await()
 
-      db.collection("auditLogs").document().set(
-        mapOf(
-          "actorId" to adminUid,
-          "actorEmail" to (auth.currentUser?.email ?: adminUid),
-          "action" to "VERIFY_REQUEST_${verificationStatus.raw}",
-          "targetCollection" to "bloodRequests",
-          "targetId" to requestId,
-          "summary" to "Admin set verification=${verificationStatus.raw}",
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      runCatching {
+        db.collection("auditLogs").document().set(
+          mapOf(
+            "actorId" to adminUid,
+            "actorEmail" to (auth.currentUser?.email ?: adminUid),
+            "action" to "VERIFY_REQUEST_${verificationStatus.raw}",
+            "targetCollection" to "bloodRequests",
+            "targetId" to requestId,
+            "summary" to "Admin set verification=${verificationStatus.raw}",
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }.onFailure { err ->
+        if (err is CancellationException) throw err
+        handleFirestoreError(err, OperationType.CREATE, "auditLogs")
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e

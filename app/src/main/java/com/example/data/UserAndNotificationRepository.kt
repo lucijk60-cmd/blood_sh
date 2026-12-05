@@ -27,8 +27,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
-private const val BOOTSTRAPPED_ADMIN_EMAIL = "jabedjk112@gmail.com"
-
 class UserAndNotificationRepository(
   private val db: FirebaseFirestore,
   private val auth: FirebaseAuth = Firebase.auth,
@@ -45,9 +43,12 @@ class UserAndNotificationRepository(
     auth.currentUser?.uid
       ?: throw IllegalStateException("ব্যবহারকারী সাইন-ইন করা নেই। অনুগ্রহ করে গুগল দিয়ে সাইন-ইন করুন।")
 
-  fun isBootstrappedAdmin(): Boolean {
-    val user = auth.currentUser ?: return false
-    return user.isEmailVerified && user.email.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
+  private suspend fun resolveRoleFromClaims(): UserRole {
+    val user = auth.currentUser ?: return UserRole.USER
+    val claims = runCatching { user.getIdToken(false).await().claims }.getOrNull() ?: return UserRole.USER
+    val isSuperClaim = claims["superAdmin"] == true || claims["role"] == UserRole.SUPER_ADMIN.raw
+    if (isSuperClaim) return UserRole.SUPER_ADMIN
+    return UserRole.safeValueOf(claims["role"] as? String)
   }
 
   suspend fun ensureUserProfile(): Result<UserProfile> {
@@ -157,22 +158,21 @@ class UserAndNotificationRepository(
       emit(UserRole.USER)
       return@flow
     }
-    if (isBootstrappedAdmin()) {
-      emit(UserRole.SUPER_ADMIN)
-    }
+    val claimsRole = resolveRoleFromClaims()
+    emit(claimsRole)
     val path = "adminRoles/$uid"
     emitAll(
       db.collection("adminRoles").document(uid)
         .snapshots()
         .map { snapshot ->
-          if (isBootstrappedAdmin()) {
-            UserRole.SUPER_ADMIN
-          } else {
+          if (snapshot.exists()) {
             val record = snapshot.toObject(
               AdminRoleRecord::class.java,
               DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             )
             UserRole.safeValueOf(record?.role)
+          } else {
+            resolveRoleFromClaims()
           }
         }
         .catch { error ->
@@ -186,7 +186,7 @@ class UserAndNotificationRepository(
           ) {
             handleFirestoreError(exceptionToLog, OperationType.GET, path)
           }
-          if (isBootstrappedAdmin()) emit(UserRole.SUPER_ADMIN) else emit(UserRole.USER)
+          emit(resolveRoleFromClaims())
         }
     )
   }

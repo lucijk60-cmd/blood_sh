@@ -21,6 +21,11 @@ try {
           wrapped.__endpoint = { eventTrigger: { eventFilters: { document: opts.document, database: opts.database } } };
           return wrapped;
         },
+        onDocumentWritten: (opts, handler) => {
+          const wrapped = (event) => handler(event);
+          wrapped.__endpoint = { eventTrigger: { eventFilters: { document: opts.document, database: opts.database } } };
+          return wrapped;
+        },
       };
     }
     if (request === "firebase-functions/logger") {
@@ -28,6 +33,17 @@ try {
     }
     if (request === "firebase-admin/app") {
       return { initializeApp() {} };
+    }
+    if (request === "firebase-admin/auth") {
+      return {
+        getAuth() {
+          return {
+            getUser: async () => ({ customClaims: {} }),
+            setCustomUserClaims: async () => {},
+            revokeRefreshTokens: async () => {},
+          };
+        },
+      };
     }
     if (request === "firebase-admin/firestore") {
       return {
@@ -50,7 +66,13 @@ try {
 
 const fn = require("../index");
 
-const { DATABASE_ID, db: exportedDb, dispatchBloodRequestNotifications, processTargetedNotification } = fn._internal;
+const {
+  DATABASE_ID,
+  db: exportedDb,
+  dispatchBloodRequestNotifications,
+  processTargetedNotification,
+  syncAdminCustomClaims,
+} = fn._internal;
 
 function createInMemoryFirestore(seed = {}) {
   const store = new Map();
@@ -194,8 +216,9 @@ test("Cloud Functions initialize exact named Firestore database and expose only 
   );
   assert.deepEqual(
     Object.keys(fn).sort(),
-    ["onBloodRequestCreated", "onBloodRequestVerified", "onTargetedNotificationQueued"]
+    ["onAdminRoleWritten", "onBloodRequestCreated", "onBloodRequestVerified", "onTargetedNotificationQueued"]
   );
+  assert.equal(fn.onAdminRoleWritten.__endpoint?.eventTrigger?.eventFilters?.database, DATABASE_ID);
   assert.equal(fn.onBloodRequestCreated.__endpoint?.eventTrigger?.eventFilters?.database, DATABASE_ID);
   assert.equal(fn.onBloodRequestVerified.__endpoint?.eventTrigger?.eventFilters?.database, DATABASE_ID);
   assert.equal(fn.onTargetedNotificationQueued.__endpoint?.eventTrigger?.eventFilters?.database, DATABASE_ID);
@@ -422,3 +445,74 @@ test("dispatchBloodRequestNotifications and processTargetedNotification finalize
   });
   assert.equal(retryRes.status, "skipped");
 });
+
+test("syncAdminCustomClaims promotes SUPER_ADMIN/ADMIN, revokes USER/deleted roles, and handles errors safely", async () => {
+  const claimCalls = [];
+  const revokedUids = [];
+  const mockAuth = {
+    claimsByUid: new Map([
+      ["u1", { customClaims: { existingFlag: true } }],
+      ["u2", { customClaims: { role: "SUPER_ADMIN", superAdmin: true, keepMe: 1 } }],
+    ]),
+    async getUser(uid) {
+      if (!this.claimsByUid.has(uid)) {
+        const err = new Error("User not found");
+        err.code = "auth/user-not-found";
+        throw err;
+      }
+      return this.claimsByUid.get(uid);
+    },
+    async setCustomUserClaims(uid, claims) {
+      claimCalls.push({ uid, claims });
+      this.claimsByUid.set(uid, { customClaims: claims });
+    },
+    async revokeRefreshTokens(uid) {
+      revokedUids.push(uid);
+    },
+  };
+
+  // Promote u1 to SUPER_ADMIN while preserving existing unrelated claim
+  const resSuper = await syncAdminCustomClaims("u1", { role: "SUPER_ADMIN" }, { auth: mockAuth });
+  assert.deepEqual(resSuper, { updated: true, role: "SUPER_ADMIN", superAdmin: true });
+  assert.deepEqual(claimCalls[0].claims, { existingFlag: true, role: "SUPER_ADMIN", superAdmin: true });
+
+  // Demote u1 to ADMIN (removes superAdmin boolean)
+  const resAdmin = await syncAdminCustomClaims("u1", { role: "ADMIN" }, { auth: mockAuth });
+  assert.deepEqual(resAdmin, { updated: true, role: "ADMIN", superAdmin: false });
+  assert.deepEqual(claimCalls[1].claims, { existingFlag: true, role: "ADMIN" });
+
+  // Demote u2 to USER -> revokes admin claims & refresh tokens, keeps keepMe
+  const resRevoke = await syncAdminCustomClaims("u2", { role: "USER" }, { auth: mockAuth });
+  assert.deepEqual(resRevoke, { updated: true, role: "USER", superAdmin: false });
+  assert.deepEqual(claimCalls[2].claims, { keepMe: 1 });
+  assert.deepEqual(revokedUids, ["u2"]);
+
+  // Delete u1 doc (afterData = null) -> revokes admin claims
+  const resDelete = await syncAdminCustomClaims("u1", null, { auth: mockAuth });
+  assert.deepEqual(resDelete, { updated: true, role: "USER", superAdmin: false });
+  assert.deepEqual(claimCalls[3].claims, { existingFlag: true });
+  assert.deepEqual(revokedUids, ["u2", "u1"]);
+
+  // Missing auth user fails gracefully without throwing
+  const resMissing = await syncAdminCustomClaims("missing_uid", { role: "ADMIN" }, { auth: mockAuth });
+  assert.equal(resMissing.updated, false);
+  assert.equal(resMissing.errorCode, "auth/user-not-found");
+});
+
+test("Trigger handlers skip PENDING creates and non-verification edits on already-verified requests", async () => {
+  // PENDING onCreate must not throw or touch defaultDb
+  await fn.onBloodRequestCreated({
+    params: { requestId: "req_pending" },
+    data: { data: () => ({ verificationStatus: "PENDING", status: "ACTIVE" }) },
+  });
+
+  // Update of an already VERIFIED request (e.g. edited status/notes) must not re-trigger notification broadcast
+  await fn.onBloodRequestVerified({
+    params: { requestId: "req_already_verified" },
+    data: {
+      before: { data: () => ({ verificationStatus: "VERIFIED", status: "ACTIVE" }) },
+      after: { data: () => ({ verificationStatus: "VERIFIED", status: "FULFILLED" }) },
+    },
+  });
+});
+

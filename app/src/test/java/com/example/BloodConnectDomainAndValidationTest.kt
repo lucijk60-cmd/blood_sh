@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.model.OrganizationInfo
+import com.example.model.PrivateContact
 import com.example.model.StatusLabelsBn
 import com.example.model.UserRole
 import com.example.util.BanglaUtils
@@ -73,5 +75,9 @@ class BloodConnectDomainAndValidationTest {
     assertFalse(UserRole.USER.hasAdminAccess())
     assertFalse(UserRole.VERIFIED_VOLUNTEER.hasAdminAccess())
     assertNotNull(UiState.Success("ok"))
+
+    assertEquals("", OrganizationInfo().contactEmail)
+    val privateContact = PrivateContact(userId = "u1", phoneNumber = "01711000000", medicalNotes = "Ward 2")
+    assertEquals("Ward 2", privateContact.medicalNotes)
   }
 }

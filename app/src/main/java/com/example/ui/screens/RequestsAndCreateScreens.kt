@@ -76,6 +76,7 @@ import com.example.model.BloodRequest
 import com.example.model.DonorProfile
 import com.example.model.DonorResponseStatus
 import com.example.model.PreferredContactMethod
+import com.example.model.PrivateContact
 import com.example.model.RequestStatus
 import com.example.model.UrgencyLevel
 import com.example.model.UserRole
@@ -247,6 +248,7 @@ fun CreateRequestScreen(
   var urgencyLevel by remember { mutableStateOf(UrgencyLevel.EMERGENCY) }
   var medicalNotes by remember { mutableStateOf("") }
   var validationError by remember { mutableStateOf<String?>(null) }
+  var draftRequestId by remember { mutableStateOf(viewModel.newDraftRequestId()) }
 
   LaunchedEffect(profile?.phone) {
     val profilePhone = profile?.phone.orEmpty()
@@ -532,7 +534,11 @@ fun CreateRequestScreen(
               sharePhonePublicly = sharePhonePublicly,
               urgencyLevel = urgencyLevel,
               medicalNotes = medicalNotes,
-              onSuccess = onRequestCreated,
+              draftRequestId = draftRequestId,
+              onSuccess = { createdId ->
+                draftRequestId = viewModel.newDraftRequestId()
+                onRequestCreated(createdId)
+              },
             )
           }
         }
@@ -576,7 +582,7 @@ fun RequestDetailScreen(
   val ownerResponses by viewModel.observeResponsesForMyRequest(requestId, loadedRequest?.userId ?: "")
     .collectAsStateWithLifecycle(initialValue = emptyList())
 
-  var privatePhone by remember { mutableStateOf<String?>(null) }
+  var privateDetails by remember { mutableStateOf<PrivateContact?>(null) }
   var showEditDialog by remember { mutableStateOf(false) }
   var showReportDialog by remember { mutableStateOf(false) }
   var selectedMatchingDonor by remember { mutableStateOf<DonorProfile?>(null) }
@@ -584,9 +590,9 @@ fun RequestDetailScreen(
 
   LaunchedEffect(loadedRequest?.id, isOwner, myRole) {
     if (loadedRequest != null && (isOwner || myRole.hasAdminAccess())) {
-      privatePhone = viewModel.loadPrivateRequestPhone(requestId)
+      privateDetails = viewModel.loadPrivateRequestDetails(requestId)
     } else {
-      privatePhone = null
+      privateDetails = null
     }
   }
 
@@ -777,17 +783,27 @@ fun RequestDetailScreen(
                   Text(req.requiredDateTimeText, style = MaterialTheme.typography.bodyMedium)
                 }
 
-                if (req.medicalNotes.isNotBlank()) {
+                val visibleMedicalNotes = if (isOwner || myRole.hasAdminAccess()) {
+                  privateDetails?.medicalNotes?.takeIf { it.isNotBlank() } ?: req.medicalNotes
+                } else {
+                  ""
+                }
+                if (visibleMedicalNotes.isNotBlank()) {
                   Text(
-                    text = "মেডিকেল নোট: ${req.medicalNotes}",
+                    text = "মেডিকেল নোট: $visibleMedicalNotes",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
 
+                val allowPublicCall = !isTerminal &&
+                  verifyEnum != VerificationStatus.REJECTED &&
+                  req.sharePhonePublicly &&
+                  req.contactPhone.isNotBlank()
                 val visiblePhone = when {
-                  req.sharePhonePublicly && req.contactPhone.isNotBlank() -> req.contactPhone
-                  !privatePhone.isNullOrBlank() -> privatePhone!!
+                  allowPublicCall -> req.contactPhone
+                  (isOwner || myRole.hasAdminAccess()) && !privateDetails?.phoneNumber.isNullOrBlank() ->
+                    privateDetails?.phoneNumber
                   else -> null
                 }
 
@@ -907,8 +923,8 @@ fun RequestDetailScreen(
             }
           }
 
-          // Donor Response section (for non-owners when active)
-          if (!isOwner && (statusEnum == RequestStatus.ACTIVE || statusEnum == RequestStatus.URGENT)) {
+          // Donor Response section (for non-owners when verified and active)
+          if (!isOwner && verifyEnum == VerificationStatus.VERIFIED && (statusEnum == RequestStatus.ACTIVE || statusEnum == RequestStatus.URGENT)) {
             item {
               Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1022,8 +1038,10 @@ fun RequestDetailScreen(
         }
 
         if (showEditDialog) {
+          val currentNotes = privateDetails?.medicalNotes?.takeIf { it.isNotBlank() } ?: req.medicalNotes
           EditRequestDialog(
             request = req,
+            initialNotes = currentNotes,
             onDismiss = { showEditDialog = false },
             onSave = { pName, units, hosp, loc, dt, notes, urg ->
               viewModel.editRequestDetails(req.id, pName, units, hosp, loc, dt, notes, urg) {
@@ -1101,6 +1119,7 @@ fun RequestDetailScreen(
 @Composable
 private fun EditRequestDialog(
   request: BloodRequest,
+  initialNotes: String,
   onDismiss: () -> Unit,
   onSave: (String, String, String, String, String, String, UrgencyLevel) -> Unit,
 ) {
@@ -1110,7 +1129,7 @@ private fun EditRequestDialog(
   var hospital by remember { mutableStateOf(request.hospitalName) }
   var location by remember { mutableStateOf(request.locationDetail) }
   var dt by remember { mutableStateOf(request.requiredDateTimeText) }
-  var notes by remember { mutableStateOf(request.medicalNotes) }
+  var notes by remember { mutableStateOf(initialNotes) }
   var urgency by remember { mutableStateOf(UrgencyLevel.safeValueOf(request.urgencyLevel)) }
   var errorText by remember { mutableStateOf<String?>(null) }
 

@@ -153,6 +153,7 @@ class DonorAndCommunityRepository(
       require(lastDonationAtMillis <= System.currentTimeMillis() + 86_400_000L) { "সর্বশেষ রক্তদানের তারিখ ভবিষ্যতের হতে পারে না।" }
 
       val snap = docRef.get().await()
+      val batch = db.batch()
       if (!snap.exists()) {
         val payload = buildMap<String, Any> {
           put("userId", uid)
@@ -179,7 +180,7 @@ class DonorAndCommunityRepository(
           put("createdAt", FieldValue.serverTimestamp())
           put("updatedAt", FieldValue.serverTimestamp())
         }
-        docRef.set(payload).await()
+        batch.set(docRef, payload)
       } else {
         val updates = buildMap<String, Any> {
           put("fullName", cleanName)
@@ -199,17 +200,19 @@ class DonorAndCommunityRepository(
           put("publicPhone", if (showPhonePublicly) cleanPhone else "")
           put("updatedAt", FieldValue.serverTimestamp())
         }
-        docRef.update(updates).await()
+        batch.update(docRef, updates)
       }
 
-      // Always store the real phone in owner/admin-only private subcollection
-      docRef.collection("private").document("contact").set(
+      // Always store the real phone atomically in owner/admin-only private subcollection
+      batch.set(
+        docRef.collection("private").document("contact"),
         mapOf(
           "userId" to uid,
           "phoneNumber" to cleanPhone,
           "updatedAt" to FieldValue.serverTimestamp(),
         )
-      ).await()
+      )
+      batch.commit().await()
 
       Result.success(Unit)
     } catch (e: CancellationException) {
@@ -243,17 +246,19 @@ class DonorAndCommunityRepository(
       db.collection("donors").document(donorId)
         .update(mapOf("verifiedDonor" to verified, "updatedAt" to FieldValue.serverTimestamp()))
         .await()
-      db.collection("auditLogs").document().set(
-        mapOf(
-          "actorId" to adminUid,
-          "actorEmail" to (auth.currentUser?.email ?: adminUid),
-          "action" to if (verified) "VERIFY_DONOR" else "UNVERIFY_DONOR",
-          "targetCollection" to "donors",
-          "targetId" to donorId,
-          "summary" to "Donor verification=$verified",
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      runCatching {
+        db.collection("auditLogs").document().set(
+          mapOf(
+            "actorId" to adminUid,
+            "actorEmail" to (auth.currentUser?.email ?: adminUid),
+            "action" to if (verified) "VERIFY_DONOR" else "UNVERIFY_DONOR",
+            "targetCollection" to "donors",
+            "targetId" to donorId,
+            "summary" to "Donor verification=$verified",
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -339,17 +344,19 @@ class DonorAndCommunityRepository(
         put("updatedAt", FieldValue.serverTimestamp())
       }
       docRef.set(payload).await()
-      db.collection("auditLogs").document().set(
-        mapOf(
-          "actorId" to adminUid,
-          "actorEmail" to (auth.currentUser?.email ?: adminUid),
-          "action" to "CREATE_ARTICLE",
-          "targetCollection" to "articles",
-          "targetId" to docRef.id,
-          "summary" to title.trim().take(100),
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      runCatching {
+        db.collection("auditLogs").document().set(
+          mapOf(
+            "actorId" to adminUid,
+            "actorEmail" to (auth.currentUser?.email ?: adminUid),
+            "action" to "CREATE_ARTICLE",
+            "targetCollection" to "articles",
+            "targetId" to docRef.id,
+            "summary" to title.trim().take(100),
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -393,17 +400,19 @@ class DonorAndCommunityRepository(
     val path = "articles/$articleId"
     return try {
       db.collection("articles").document(articleId).delete().await()
-      db.collection("auditLogs").document().set(
-        mapOf(
-          "actorId" to adminUid,
-          "actorEmail" to (auth.currentUser?.email ?: adminUid),
-          "action" to "DELETE_ARTICLE",
-          "targetCollection" to "articles",
-          "targetId" to articleId,
-          "summary" to "Deleted article $articleId",
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      runCatching {
+        db.collection("auditLogs").document().set(
+          mapOf(
+            "actorId" to adminUid,
+            "actorEmail" to (auth.currentUser?.email ?: adminUid),
+            "action" to "DELETE_ARTICLE",
+            "targetCollection" to "articles",
+            "targetId" to articleId,
+            "summary" to "Deleted article $articleId",
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -418,17 +427,19 @@ class DonorAndCommunityRepository(
     val path = "banners/$bannerId"
     return try {
       db.collection("banners").document(bannerId).delete().await()
-      db.collection("auditLogs").document().set(
-        mapOf(
-          "actorId" to adminUid,
-          "actorEmail" to (auth.currentUser?.email ?: adminUid),
-          "action" to "DELETE_BANNER",
-          "targetCollection" to "banners",
-          "targetId" to bannerId,
-          "summary" to "Deleted banner $bannerId",
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      runCatching {
+        db.collection("auditLogs").document().set(
+          mapOf(
+            "actorId" to adminUid,
+            "actorEmail" to (auth.currentUser?.email ?: adminUid),
+            "action" to "DELETE_BANNER",
+            "targetCollection" to "banners",
+            "targetId" to bannerId,
+            "summary" to "Deleted banner $bannerId",
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -483,17 +494,19 @@ class DonorAndCommunityRepository(
           "updatedAt" to FieldValue.serverTimestamp(),
         )
       ).await()
-      db.collection("auditLogs").document().set(
-        mapOf(
-          "actorId" to adminUid,
-          "actorEmail" to (auth.currentUser?.email ?: adminUid),
-          "action" to "UPDATE_ORG_INFO",
-          "targetCollection" to "organizationInfo",
-          "targetId" to "main",
-          "summary" to "Updated organization helpline & address",
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      runCatching {
+        db.collection("auditLogs").document().set(
+          mapOf(
+            "actorId" to adminUid,
+            "actorEmail" to (auth.currentUser?.email ?: adminUid),
+            "action" to "UPDATE_ORG_INFO",
+            "targetCollection" to "organizationInfo",
+            "targetId" to "main",
+            "summary" to "Updated organization helpline & address",
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -676,17 +689,19 @@ class DonorAndCommunityRepository(
       db.collection("users").document(targetUid)
         .update(mapOf("accountStatus" to newStatus, "updatedAt" to FieldValue.serverTimestamp()))
         .await()
-      db.collection("auditLogs").document().set(
-        mapOf(
-          "actorId" to adminUid,
-          "actorEmail" to (auth.currentUser?.email ?: adminUid),
-          "action" to if (suspend) "SUSPEND_USER" else "ACTIVATE_USER",
-          "targetCollection" to "users",
-          "targetId" to targetUid,
-          "summary" to "Set accountStatus=$newStatus",
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      runCatching {
+        db.collection("auditLogs").document().set(
+          mapOf(
+            "actorId" to adminUid,
+            "actorEmail" to (auth.currentUser?.email ?: adminUid),
+            "action" to if (suspend) "SUSPEND_USER" else "ACTIVATE_USER",
+            "targetCollection" to "users",
+            "targetId" to targetUid,
+            "summary" to "Set accountStatus=$newStatus",
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -724,17 +739,19 @@ class DonorAndCommunityRepository(
           )
         ).await()
       }
-      db.collection("auditLogs").document().set(
-        mapOf(
-          "actorId" to adminUid,
-          "actorEmail" to (auth.currentUser?.email ?: adminUid),
-          "action" to "ASSIGN_ROLE",
-          "targetCollection" to "adminRoles",
-          "targetId" to targetUid,
-          "summary" to "Assigned ${role.raw} to $email",
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      runCatching {
+        db.collection("auditLogs").document().set(
+          mapOf(
+            "actorId" to adminUid,
+            "actorEmail" to (auth.currentUser?.email ?: adminUid),
+            "action" to "ASSIGN_ROLE",
+            "targetCollection" to "adminRoles",
+            "targetId" to targetUid,
+            "summary" to "Assigned ${role.raw} to $email",
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -751,17 +768,19 @@ class DonorAndCommunityRepository(
       db.collection("reports").document(reportId)
         .update(mapOf("reportStatus" to status, "updatedAt" to FieldValue.serverTimestamp()))
         .await()
-      db.collection("auditLogs").document().set(
-        mapOf(
-          "actorId" to adminUid,
-          "actorEmail" to (auth.currentUser?.email ?: adminUid),
-          "action" to "UPDATE_REPORT",
-          "targetCollection" to "reports",
-          "targetId" to reportId,
-          "summary" to "Report status=$status",
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      runCatching {
+        db.collection("auditLogs").document().set(
+          mapOf(
+            "actorId" to adminUid,
+            "actorEmail" to (auth.currentUser?.email ?: adminUid),
+            "action" to "UPDATE_REPORT",
+            "targetCollection" to "reports",
+            "targetId" to reportId,
+            "summary" to "Report status=$status",
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -778,17 +797,19 @@ class DonorAndCommunityRepository(
       db.collection("volunteers").document(volunteerId)
         .update(mapOf("approvalStatus" to status, "updatedAt" to FieldValue.serverTimestamp()))
         .await()
-      db.collection("auditLogs").document().set(
-        mapOf(
-          "actorId" to adminUid,
-          "actorEmail" to (auth.currentUser?.email ?: adminUid),
-          "action" to "UPDATE_VOLUNTEER",
-          "targetCollection" to "volunteers",
-          "targetId" to volunteerId,
-          "summary" to "Volunteer approval=$status",
-          "createdAt" to FieldValue.serverTimestamp(),
-        )
-      ).await()
+      runCatching {
+        db.collection("auditLogs").document().set(
+          mapOf(
+            "actorId" to adminUid,
+            "actorEmail" to (auth.currentUser?.email ?: adminUid),
+            "action" to "UPDATE_VOLUNTEER",
+            "targetCollection" to "volunteers",
+            "targetId" to volunteerId,
+            "summary" to "Volunteer approval=$status",
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e

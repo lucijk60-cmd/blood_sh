@@ -68,6 +68,13 @@ object FcmTokenManager {
       .apply()
   }
 
+  fun readPendingToken(context: Context): String? {
+    return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(KEY_PENDING_TOKEN, null)
+      ?.trim()
+      ?.takeIf { it.length >= 10 }
+  }
+
   fun markPendingSyncDirty(context: Context, dirty: Boolean) {
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .edit()
@@ -185,8 +192,15 @@ object FcmTokenManager {
       // clean up any legacy public blood-group topic subscriptions.
       unsubscribeAllLegacyTopics(appCtx, force = !notificationsEnabled)
 
-      val token = FirebaseMessaging.getInstance().token.await()
-      cachePendingToken(appCtx, token)
+      val fetchedToken = runCatching { FirebaseMessaging.getInstance().token.await() }
+        .getOrNull()
+        ?.trim()
+        ?.takeIf { it.length >= 10 }
+      val token = fetchedToken ?: readPendingToken(appCtx)
+        ?: throw IllegalStateException("FCM টোকেন পাওয়া যায়নি।")
+      if (fetchedToken != null) {
+        cachePendingToken(appCtx, fetchedToken)
+      }
 
       val docId = buildTokenDocId(appCtx, uid)
       val saveResult = repository.upsertDeviceToken(

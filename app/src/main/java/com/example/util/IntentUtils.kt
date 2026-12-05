@@ -27,7 +27,10 @@ object IntentUtils {
 
     val data = intent.data
     if (data?.scheme == "bloodconnect" && data.host == "request") {
-      return data.lastPathSegment?.trim()?.takeIf { validIdRegex.matches(it) }
+      val segments = data.pathSegments
+      if (segments != null && segments.size == 1) {
+        return segments[0]?.trim()?.takeIf { validIdRegex.matches(it) }
+      }
     }
     return null
   }

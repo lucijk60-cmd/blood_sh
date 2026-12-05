@@ -12,6 +12,7 @@ import com.example.util.IntentUtils
 import com.example.util.OperationType
 import com.example.util.handleFirestoreError
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -46,6 +47,9 @@ class BloodConnectRobolectricTest {
       putExtra("requestId", "../etc/passwd")
     }
     assertNull(IntentUtils.extractDeepLinkRequestId(maliciousIntent))
+
+    val multiSegmentUriIntent = Intent(Intent.ACTION_VIEW, Uri.parse("bloodconnect://request/req_1/extra"))
+    assertNull(IntentUtils.extractDeepLinkRequestId(multiSegmentUriIntent))
   }
 
   @Test
@@ -98,5 +102,20 @@ class BloodConnectRobolectricTest {
     assertEquals("Missing or insufficient permissions", parsed.getString("error"))
     assertEquals("get", parsed.getString("operationType"))
     assertEquals("bloodRequests/req_test", parsed.getString("path"))
+    val authInfo = parsed.getJSONObject("authInfo")
+    assertFalse(authInfo.has("userId"))
+    assertFalse(authInfo.has("email"))
+    assertFalse(authInfo.has("tenantId"))
+    assertTrue(authInfo.has("signedIn"))
+    assertTrue(authInfo.has("providerIds"))
+  }
+
+  @Test
+  fun cachedPendingTokenIsReadableAndClearedOnSignOutReset() {
+    FcmTokenManager.cachePendingToken(context, "cached_fcm_token_value_12345")
+    assertEquals("cached_fcm_token_value_12345", FcmTokenManager.readPendingToken(context))
+
+    FcmTokenManager.clearLocalUserPreferences(context)
+    assertNull(FcmTokenManager.readPendingToken(context))
   }
 }

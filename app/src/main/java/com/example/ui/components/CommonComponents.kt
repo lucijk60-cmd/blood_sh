@@ -255,16 +255,20 @@ fun BloodRequestCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
+        val canShowPublicPhone = (statusEnum == RequestStatus.URGENT || statusEnum == RequestStatus.ACTIVE) &&
+          verifyEnum != VerificationStatus.REJECTED &&
+          request.sharePhonePublicly &&
+          request.contactPhone.isNotBlank()
         Row(verticalAlignment = Alignment.CenterVertically) {
           Icon(
-            imageVector = if (request.sharePhonePublicly) Icons.Filled.Call else Icons.Filled.Lock,
+            imageVector = if (canShowPublicPhone) Icons.Filled.Call else Icons.Filled.Lock,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(14.dp),
           )
           Spacer(modifier = Modifier.width(4.dp))
           Text(
-            text = if (request.sharePhonePublicly && request.contactPhone.isNotBlank()) {
+            text = if (canShowPublicPhone) {
               BanglaUtils.toBanglaDigits(request.contactPhone)
             } else {
               "গোপন নম্বর"

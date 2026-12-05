@@ -1,6 +1,7 @@
-const { onDocumentCreated, onDocumentUpdated } = require("firebase-functions/v2/firestore");
+const { onDocumentCreated, onDocumentUpdated, onDocumentWritten } = require("firebase-functions/v2/firestore");
 const logger = require("firebase-functions/logger");
 const { initializeApp } = require("firebase-admin/app");
+const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
 const {
@@ -17,6 +18,7 @@ initializeApp();
 const DATABASE_ID = "ai-studio-android-bloodcon-bcf7bf75-8c60-4a5c-89ab-f01702988f83";
 const defaultDb = getFirestore(DATABASE_ID);
 const defaultMessaging = getMessaging();
+const ADMIN_PRIVILEGED_ROLES = new Set(["SUPER_ADMIN", "ADMIN", "MODERATOR", "VERIFIED_VOLUNTEER"]);
 
 function chunkArray(arr, size) {
   const chunks = [];
@@ -391,6 +393,42 @@ async function processTargetedNotification(snap, data, deps = {}) {
   };
 }
 
+async function syncAdminCustomClaims(userId, afterData, deps = {}) {
+  const auth = deps.auth || getAuth();
+  if (!userId) return { updated: false, skippedReason: "missing_user_id" };
+
+  try {
+    const userRecord = await auth.getUser(userId);
+    const existingClaims = { ...(userRecord.customClaims || {}) };
+    const rawRole = afterData && typeof afterData.role === "string" ? afterData.role.trim() : "";
+
+    if (!afterData || !ADMIN_PRIVILEGED_ROLES.has(rawRole)) {
+      delete existingClaims.role;
+      delete existingClaims.superAdmin;
+      await auth.setCustomUserClaims(userId, existingClaims);
+      await auth.revokeRefreshTokens(userId);
+      logger.info("Revoked admin custom claims for user", { userId });
+      return { updated: true, role: "USER", superAdmin: false };
+    }
+
+    existingClaims.role = rawRole;
+    if (rawRole === "SUPER_ADMIN") {
+      existingClaims.superAdmin = true;
+    } else {
+      delete existingClaims.superAdmin;
+    }
+    await auth.setCustomUserClaims(userId, existingClaims);
+    logger.info("Synchronized admin custom claims for user", { userId, role: rawRole });
+    return { updated: true, role: rawRole, superAdmin: rawRole === "SUPER_ADMIN" };
+  } catch (err) {
+    logger.error("Failed to synchronize admin custom claims", {
+      userId,
+      errorCode: err?.code || "UNKNOWN",
+    });
+    return { updated: false, errorCode: err?.code || "UNKNOWN" };
+  }
+}
+
 exports.onBloodRequestCreated = onDocumentCreated(
   {
     document: "bloodRequests/{requestId}",
@@ -436,6 +474,19 @@ exports.onTargetedNotificationQueued = onDocumentCreated(
   }
 );
 
+exports.onAdminRoleWritten = onDocumentWritten(
+  {
+    document: "adminRoles/{userId}",
+    database: DATABASE_ID,
+  },
+  async (event) => {
+    const userId = event.params?.userId;
+    const afterSnap = event.data?.after;
+    const afterData = afterSnap && afterSnap.exists ? afterSnap.data() : null;
+    await syncAdminCustomClaims(userId, afterData);
+  }
+);
+
 Object.defineProperty(exports, "_internal", {
   enumerable: false,
   value: {
@@ -443,5 +494,6 @@ Object.defineProperty(exports, "_internal", {
     db: defaultDb,
     dispatchBloodRequestNotifications,
     processTargetedNotification,
+    syncAdminCustomClaims,
   },
 });

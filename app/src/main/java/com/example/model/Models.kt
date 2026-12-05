@@ -192,6 +192,7 @@ data class PrivateContact(
   @DocumentId val id: String = "",
   val userId: String = "",
   val phoneNumber: String = "",
+  val medicalNotes: String = "",
   @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
@@ -365,7 +366,7 @@ data class AuditLog(
 data class OrganizationInfo(
   @DocumentId val id: String = "",
   val helplinePhone: String = "",
-  val contactEmail: String = "jabedjk112@gmail.com",
+  val contactEmail: String = "",
   val officeAddress: String = "বুড়িচং ও ব্রাহ্মণপাড়া, কুমিল্লা",
   val noticeText: String = "জরুরি রক্ত সংগ্রহ, স্বেচ্ছাসেবক সমন্বয় এবং অসচ্ছল রোগীদের সহায়তায় কমিউনিটি নেটওয়ার্ক।",
   val updatedBy: String = "",

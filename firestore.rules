@@ -28,25 +28,31 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isBootstrappedAdmin() {
+    function hasAdminRoleDoc() {
       return isSignedIn() &&
-             request.auth.token.email_verified == true &&
-             request.auth.token.email == 'jabedjk112@gmail.com';
+             exists(/databases/$(database)/documents/adminRoles/$(request.auth.uid));
+    }
+
+    function adminRoleDocRole() {
+      return get(/databases/$(database)/documents/adminRoles/$(request.auth.uid)).data.role;
     }
 
     function isSuperAdmin() {
-      return isBootstrappedAdmin() || (
-        isSignedIn() &&
-        exists(/databases/$(database)/documents/adminRoles/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/adminRoles/$(request.auth.uid)).data.role == 'SUPER_ADMIN'
+      return isSignedIn() && (
+        (hasAdminRoleDoc() && adminRoleDocRole() == 'SUPER_ADMIN') ||
+        (!hasAdminRoleDoc() && (
+          request.auth.token.superAdmin == true ||
+          request.auth.token.role == 'SUPER_ADMIN'
+        ))
       );
     }
 
     function isAdmin() {
-      return isBootstrappedAdmin() || (
-        isSignedIn() &&
-        exists(/databases/$(database)/documents/adminRoles/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/adminRoles/$(request.auth.uid)).data.role in ['SUPER_ADMIN', 'ADMIN', 'MODERATOR']
+      return isSuperAdmin() || (
+        isSignedIn() && (
+          (hasAdminRoleDoc() && adminRoleDocRole() in ['SUPER_ADMIN', 'ADMIN', 'MODERATOR']) ||
+          (!hasAdminRoleDoc() && request.auth.token.role in ['ADMIN', 'MODERATOR'])
+        )
       );
     }
 
@@ -102,7 +108,18 @@ service cloud.firestore {
     function isValidPrivateContact(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.phoneNumber is string && data.phoneNumber.size() >= 6 && data.phoneNumber.size() <= 20 &&
+             (!('medicalNotes' in data) || (data.medicalNotes is string && data.medicalNotes.size() <= 400)) &&
              isValidTimestamp(data.updatedAt);
+    }
+
+    function isPublicReadableBloodRequest(data) {
+      return data.verificationStatus == 'VERIFIED' &&
+             data.status in ['URGENT', 'ACTIVE', 'FULFILLED'];
+    }
+
+    function isPhoneStrippedWhenInactive(data) {
+      return !(data.status in ['CANCELLED', 'FULFILLED'] || data.verificationStatus == 'REJECTED') ||
+             (!data.sharePhonePublicly && (!('contactPhone' in data) || data.contactPhone == ''));
     }
 
     function isValidBloodRequest(data) {
@@ -122,8 +139,10 @@ service cloud.firestore {
              data.verificationStatus in ['PENDING', 'VERIFIED', 'REJECTED'] &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt) &&
-             (!('contactPhone' in data) || (data.sharePhonePublicly && data.contactPhone is string && data.contactPhone.size() >= 6 && data.contactPhone.size() <= 20) || (!data.sharePhonePublicly && data.contactPhone is string && data.contactPhone.size() == 0)) &&
-             (!('medicalNotes' in data) || (data.medicalNotes is string && data.medicalNotes.size() <= 400)) &&
+             (!('contactPhone' in data) ||
+              (data.sharePhonePublicly && data.contactPhone is string && data.contactPhone.size() >= 6 && data.contactPhone.size() <= 20) ||
+              (!data.sharePhonePublicly && data.contactPhone is string && data.contactPhone.size() == 0)) &&
+             isPhoneStrippedWhenInactive(data) &&
              (!('verifiedBy' in data) || (data.verifiedBy is string && data.verifiedBy.size() <= 128));
     }
 
@@ -230,10 +249,42 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isUserAuditAction(action) {
+      return action in [
+        'CREATE_REQUEST',
+        'EDIT_REQUEST',
+        'UPDATE_REQUEST_STATUS_FULFILLED',
+        'UPDATE_REQUEST_STATUS_CANCELLED',
+        'UPDATE_REQUEST_STATUS_ACTIVE',
+        'UPDATE_REQUEST_STATUS_URGENT',
+        'REGISTER_DONOR'
+      ];
+    }
+
+    function isAdminAuditAction(action) {
+      return action in [
+        'VERIFY_REQUEST_VERIFIED',
+        'VERIFY_REQUEST_REJECTED',
+        'VERIFY_DONOR',
+        'UNVERIFY_DONOR',
+        'CREATE_ARTICLE',
+        'DELETE_ARTICLE',
+        'DELETE_BANNER',
+        'UPDATE_ORG_INFO',
+        'SEND_NOTIFICATION',
+        'SEND_BATCH_NOTIFICATION',
+        'SUSPEND_USER',
+        'ACTIVATE_USER',
+        'ASSIGN_ROLE',
+        'UPDATE_REPORT',
+        'UPDATE_VOLUNTEER'
+      ];
+    }
+
     function isValidAuditLog(data) {
       return data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128 &&
              data.actorEmail is string && data.actorEmail.size() >= 1 && data.actorEmail.size() <= 200 &&
-             data.action is string && data.action.size() >= 2 && data.action.size() <= 60 &&
+             data.action is string && (isUserAuditAction(data.action) || (isAdmin() && isAdminAuditAction(data.action))) &&
              data.targetCollection is string && data.targetCollection.size() >= 2 && data.targetCollection.size() <= 60 &&
              data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
              data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300 &&
@@ -321,8 +372,16 @@ service cloud.firestore {
     }
 
     match /bloodRequests/{requestId} {
-      allow get: if isSignedIn() && isValidId(requestId);
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || existing().status in ['URGENT', 'ACTIVE', 'FULFILLED'] || isAdmin());
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        existing().userId == request.auth.uid ||
+        isAdmin() ||
+        isPublicReadableBloodRequest(existing())
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        isAdmin() ||
+        isPublicReadableBloodRequest(existing())
+      );
       allow create: if isSignedIn() &&
                        isValidId(requestId) &&
                        incoming().userId == request.auth.uid &&
@@ -331,7 +390,7 @@ service cloud.firestore {
                        isValidBloodRequest(incoming()) &&
                        isNotSuspended() &&
                        incoming().keys().hasAll(['userId', 'patientName', 'bloodGroup', 'unitsRequired', 'hospitalName', 'district', 'upazila', 'locationDetail', 'requiredDateTimeText', 'requiredAtMillis', 'sharePhonePublicly', 'urgencyLevel', 'status', 'verificationStatus', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'patientName', 'bloodGroup', 'unitsRequired', 'hospitalName', 'district', 'upazila', 'locationDetail', 'requiredDateTimeText', 'requiredAtMillis', 'sharePhonePublicly', 'contactPhone', 'urgencyLevel', 'medicalNotes', 'status', 'verificationStatus', 'verifiedBy', 'createdAt', 'updatedAt']);
+                       incoming().keys().hasOnly(['userId', 'patientName', 'bloodGroup', 'unitsRequired', 'hospitalName', 'district', 'upazila', 'locationDetail', 'requiredDateTimeText', 'requiredAtMillis', 'sharePhonePublicly', 'contactPhone', 'urgencyLevel', 'status', 'verificationStatus', 'verifiedBy', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() &&
                        isValidId(requestId) &&
                        isValidBloodRequest(incoming()) &&
@@ -340,40 +399,56 @@ service cloud.firestore {
                          (isAdmin() &&
                           (!(existing().status in ['FULFILLED', 'CANCELLED']) || isSuperAdmin()) &&
                           incoming().verifiedBy == request.auth.uid &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'verifiedBy', 'status', 'updatedAt'])) ||
+                          incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'verifiedBy', 'status', 'sharePhonePublicly', 'contactPhone', 'updatedAt'])) ||
                          (existing().userId == request.auth.uid &&
                           isNotSuspended() &&
                           !(existing().status in ['FULFILLED', 'CANCELLED']) &&
                           incoming().verificationStatus == existing().verificationStatus && (
                             (existing().verificationStatus == 'PENDING' &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['patientName', 'bloodGroup', 'unitsRequired', 'hospitalName', 'district', 'upazila', 'locationDetail', 'requiredDateTimeText', 'requiredAtMillis', 'sharePhonePublicly', 'contactPhone', 'urgencyLevel', 'medicalNotes', 'status', 'updatedAt'])) ||
+                             incoming().diff(existing()).affectedKeys().hasOnly(['patientName', 'bloodGroup', 'unitsRequired', 'hospitalName', 'district', 'upazila', 'locationDetail', 'requiredDateTimeText', 'requiredAtMillis', 'sharePhonePublicly', 'contactPhone', 'urgencyLevel', 'status', 'updatedAt'])) ||
                             (existing().verificationStatus == 'VERIFIED' &&
                              incoming().status in ['FULFILLED', 'CANCELLED', existing().status] &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sharePhonePublicly', 'contactPhone', 'medicalNotes', 'updatedAt'])) ||
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sharePhonePublicly', 'contactPhone', 'updatedAt'])) ||
                             (existing().verificationStatus == 'REJECTED' &&
                              incoming().status == 'CANCELLED' &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sharePhonePublicly', 'contactPhone', 'updatedAt']))
                           ))
                        );
       allow delete: if isSignedIn() && isValidId(requestId) && (existing().userId == request.auth.uid || isSuperAdmin());
 
       match /private/{docId} {
-        allow get: if isSignedIn() && isValidId(requestId) && isValidId(docId) && (
+        allow get: if isSignedIn() && isValidId(requestId) && docId == 'contact' && (
           get(/databases/$(database)/documents/bloodRequests/$(requestId)).data.userId == request.auth.uid || isAdmin()
         );
         allow list: if isSignedIn() && (isAdmin() ||
           get(/databases/$(database)/documents/bloodRequests/$(requestId)).data.userId == request.auth.uid
         );
-        allow create, update: if isSignedIn() &&
-                                 isValidId(requestId) &&
-                                 isValidId(docId) &&
-                                 isNotSuspended() &&
-                                 incoming().userId == request.auth.uid &&
-                                 isValidPrivateContact(incoming()) &&
-                                 incoming().keys().hasAll(['userId', 'phoneNumber', 'updatedAt']) &&
-                                 incoming().keys().hasOnly(['userId', 'phoneNumber', 'updatedAt']) &&
-                                 get(/databases/$(database)/documents/bloodRequests/$(requestId)).data.userId == request.auth.uid;
-        allow delete: if isSignedIn() && isValidId(requestId) && isValidId(docId) && (
+        allow create: if isSignedIn() &&
+                         isValidId(requestId) &&
+                         docId == 'contact' &&
+                         isNotSuspended() &&
+                         incoming().userId == request.auth.uid &&
+                         isValidPrivateContact(incoming()) &&
+                         incoming().keys().hasAll(['userId', 'phoneNumber', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'phoneNumber', 'medicalNotes', 'updatedAt']) && (
+                           (exists(/databases/$(database)/documents/bloodRequests/$(requestId)) &&
+                            get(/databases/$(database)/documents/bloodRequests/$(requestId)).data.userId == request.auth.uid) ||
+                           (existsAfter(/databases/$(database)/documents/bloodRequests/$(requestId)) &&
+                            getAfter(/databases/$(database)/documents/bloodRequests/$(requestId)).data.userId == request.auth.uid)
+                         );
+        allow update: if isSignedIn() &&
+                         isValidId(requestId) &&
+                         docId == 'contact' &&
+                         isNotSuspended() &&
+                         incoming().userId == request.auth.uid &&
+                         existing().userId == request.auth.uid &&
+                         isValidPrivateContact(incoming()) &&
+                         incoming().keys().hasAll(['userId', 'phoneNumber', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'phoneNumber', 'medicalNotes', 'updatedAt']) &&
+                         get(/databases/$(database)/documents/bloodRequests/$(requestId)).data.userId == request.auth.uid &&
+                         !(get(/databases/$(database)/documents/bloodRequests/$(requestId)).data.status in ['FULFILLED', 'CANCELLED']) &&
+                         get(/databases/$(database)/documents/bloodRequests/$(requestId)).data.verificationStatus != 'REJECTED';
+        allow delete: if isSignedIn() && isValidId(requestId) && docId == 'contact' && (
           get(/databases/$(database)/documents/bloodRequests/$(requestId)).data.userId == request.auth.uid || isAdmin()
         );
       }
@@ -387,11 +462,13 @@ service cloud.firestore {
                        isNotSuspended() &&
                        incoming().donorUserId == request.auth.uid &&
                        incoming().requestOwnerId != request.auth.uid &&
+                       responseId == incoming().requestId + '_' + request.auth.uid &&
                        isValidDonorResponse(incoming()) &&
                        incoming().keys().hasAll(['requestId', 'requestOwnerId', 'donorUserId', 'donorName', 'bloodGroup', 'responseStatus', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['requestId', 'requestOwnerId', 'donorUserId', 'donorName', 'bloodGroup', 'responseStatus', 'note', 'createdAt', 'updatedAt']) &&
                        exists(/databases/$(database)/documents/bloodRequests/$(incoming().requestId)) &&
                        get(/databases/$(database)/documents/bloodRequests/$(incoming().requestId)).data.userId == incoming().requestOwnerId &&
+                       get(/databases/$(database)/documents/bloodRequests/$(incoming().requestId)).data.verificationStatus == 'VERIFIED' &&
                        !(get(/databases/$(database)/documents/bloodRequests/$(incoming().requestId)).data.status in ['FULFILLED', 'CANCELLED']);
       allow update: if isSignedIn() &&
                        isValidId(responseId) &&
@@ -402,6 +479,8 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt && (
                          (existing().donorUserId == request.auth.uid &&
                           isNotSuspended() &&
+                          exists(/databases/$(database)/documents/bloodRequests/$(existing().requestId)) &&
+                          !(get(/databases/$(database)/documents/bloodRequests/$(existing().requestId)).data.status in ['FULFILLED', 'CANCELLED']) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['responseStatus', 'note', 'donorName', 'bloodGroup', 'updatedAt'])) ||
                          isAdmin()
                        );
@@ -418,6 +497,7 @@ service cloud.firestore {
                           ((incoming().channel == 'FCM' && incoming().deliveryStatus == 'ATTEMPTED') ||
                            (incoming().channel == 'IN_APP' && incoming().deliveryStatus in ['ATTEMPTED', 'SENT']))) ||
                          (isNotSuspended() &&
+                          incoming().userId != request.auth.uid &&
                           incoming().channel == 'IN_APP' &&
                           incoming().deliveryStatus == 'SENT' &&
                           incoming().readFlag == false &&
@@ -425,7 +505,9 @@ service cloud.firestore {
                           isValidId(incoming().requestId) &&
                           notificationId == incoming().requestId + '_' + request.auth.uid + '_resp' &&
                           exists(/databases/$(database)/documents/bloodRequests/$(incoming().requestId)) &&
-                          get(/databases/$(database)/documents/bloodRequests/$(incoming().requestId)).data.userId == incoming().userId)
+                          get(/databases/$(database)/documents/bloodRequests/$(incoming().requestId)).data.userId == incoming().userId &&
+                          get(/databases/$(database)/documents/bloodRequests/$(incoming().requestId)).data.verificationStatus == 'VERIFIED' &&
+                          !(get(/databases/$(database)/documents/bloodRequests/$(incoming().requestId)).data.status in ['FULFILLED', 'CANCELLED']))
                        ) &&
                        incoming().keys().hasAll(['userId', 'title', 'body', 'channel', 'deliveryStatus', 'readFlag', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['userId', 'requestId', 'title', 'body', 'bloodGroup', 'hospitalName', 'locationText', 'urgencyLevel', 'channel', 'deliveryStatus', 'targetedDeviceCount', 'successCount', 'failureCount', 'partialFailure', 'readFlag', 'errorMessage', 'createdAt', 'updatedAt']);
@@ -575,6 +657,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (existing().actorId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() &&
                        isValidId(logId) &&
+                       isNotSuspended() &&
                        incoming().actorId == request.auth.uid &&
                        (!('email' in request.auth.token) || incoming().actorEmail == request.auth.token.email || incoming().actorEmail == request.auth.uid) &&
                        isValidAuditLog(incoming()) &&

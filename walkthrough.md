@@ -1,64 +1,47 @@
-# BloodConnect — Production Repair & Security Audit Report
+# BloodConnect — Critical Security, Privacy & Production Audit Remediation Report
 
-Organization: **বুড়িচং ব্রাহ্মণপাড়া উপজেলা ব্লাড ফাউন্ডেশন ও সামাজিক সংগঠন**
-Package ID: `com.aistudio.bloodconnect.bbbfqx`
-Target Firebase Project: `gen-lang-client-0827143271`
+Organization: **বুড়িচং ব্রাহ্মণপাড়া উপজেলা ব্লাড ফাউন্ডেশন ও সামাজিক সংগঠন**  
+Package ID: `com.aistudio.bloodconnect.bbbfqx`  
+Target Firebase Project: `gen-lang-client-0827143271`  
 Target Firestore Database: `ai-studio-android-bloodcon-bcf7bf75-8c60-4a5c-89ab-f01702988f83`
 
 ---
 
 # Security Summary
 
-A comprehensive zero-trust review and final deep hardening pass was completed across `firestore.rules`, Cloud Functions (`functions/index.js`, `functions/helpers.js`), authentication/session handling (`AuthHelper.kt`, `MainActivity.kt`), FCM token/notification pipelines (`FcmTokenManager.kt`, `BloodConnectMessagingService.kt`), Android backup/privacy rules (`backup_rules.xml`, `data_extraction_rules.xml`), and input validation (`BanglaUtils.kt`, `IntentUtils.kt`, repositories, and Compose screens).
+A source-code-based critical security, privacy, and production remediation audit was executed across `firestore.rules`, `firestore.indexes.json`, `firebase-blueprint.json`, Cloud Functions (`functions/index.js`), Admin bootstrap CLI (`scripts/bootstrap-super-admin.js`), Android repositories/ViewModels/UI screens, FCM token/message pipelines, diagnostic logging (`FirestoreErrorHandler.kt`), deep-link parsing (`IntentUtils.kt`), and automated verification suites.
 
-Key security improvements applied:
-- **Zero-Trust RBAC, Strict Token Isolation & Post-Verification Integrity (`firestore.rules`)**:
-  - Enforced owner-only isolation on `deviceTokens` (`get`, `list`, `delete` restricted strictly to `existing().userId == request.auth.uid`, and `create` requires `tokenId` prefixed by `request.auth.uid + '_'` so raw FCM tokens cannot be enumerated cross-user).
-  - Hardened `notifications` client writes: admins queuing `FCM` pushes can create `deliveryStatus == 'ATTEMPTED'` only (blocking client-spoofed `SENT` notifications); `IN_APP` allows `ATTEMPTED` / `SENT`; recipients may mutate only `readFlag` and `updatedAt`.
-  - Locked post-verification `bloodRequests` edits: once `VERIFIED`, the requester can only update `status` (remaining `VERIFIED`/current or transitioning to `FULFILLED`/`CANCELLED`), `sharePhonePublicly`, `contactPhone`, `medicalNotes`, and `updatedAt`; once `REJECTED`, only cancellation (`status == 'CANCELLED'`) is allowed.
-  - Enforced promoted `ADMIN` / `MODERATOR` RBAC checks, excluded `CANCELLED` requests from public list queries, prevented non-super-admins from modifying terminal requests, and enforced `https://`-only image URLs.
-- **FCM Topic & Multi-Device Session Privacy (`FcmTokenManager.kt`, `BloodConnectMessagingService.kt`, `MainActivity.kt`)**:
-  - Eliminated ongoing public blood-group / `emergency_blood` FCM topic subscriptions so opted-out, suspended, unavailable, or switched-account devices cannot receive residual topic broadcasts; legacy topics are actively unsubscribed on sync, opt-out, and sign-out.
-  - Bound local FCM preferences to `KEY_OWNER_UID`, cleared local user preferences on sign-out and account switch, marked failed/offline token updates as `PendingSyncDirty` for automatic `ON_RESUME` retry, and removed raw exception `.message` strings from token logs.
-  - Kept PII (`patientName`, `contactPhone`) out of FCM data payloads and Cloud Function logs, enforced strict deep-link alphanumeric validation + single-consumption guards (`markDeepLinkConsumed` + `onSaveInstanceState`) against rotation/recreation replay, and excluded FCM/dedup prefs from Android backup/transfer.
+Key before-vs-after security remediations:
+
+| Area | Before Audit | After Remediation |
+| :--- | :--- | :--- |
+| **Blood Request Read Privacy (`firestore.rules`, `BloodRequestRepository.kt`)** | Any signed-in user could `get()` or `list()` non-cancelled requests regardless of `verificationStatus` (`PENDING`/`REJECTED`), and `medicalNotes` lived in the public root document. | Both `get` and `list` require `owner || isAdmin() || (verificationStatus == 'VERIFIED' && status in ['URGENT', 'ACTIVE', 'FULFILLED'])`; `observeFeedRequests()` queries `verificationStatus == 'VERIFIED'`; `medicalNotes` moved strictly to `/bloodRequests/{id}/private/contact` (`owner || admin` only). |
+| **Public Phone Leakage on Inactive Requests (`firestore.rules`, `BloodRequestRepository.kt`, `CommonComponents.kt`, `RequestsAndCreateScreens.kt`)** | Cancelled, fulfilled, or rejected requests could retain `sharePhonePublicly = true` and a dialable `contactPhone`. | Rules (`isPhoneStrippedWhenInactive`), repository transitions (`updateRequestStatus`, `verifyRequestAdmin`), and UI (`BloodRequestCard`, `RequestDetailScreen`) clear and hide public phone numbers on `CANCELLED`, `FULFILLED`, and `REJECTED` requests. |
+| **Atomic Multi-Document Writes & Retry Idempotency (`BloodRequestRepository.kt`, `DonorAndCommunityRepository.kt`, `firestore.rules`)** | Root document and `/private/contact` wrote sequentially, risking partial failure; retries could trigger duplicate errors; `auditLogs` failure could abort user mutations. | Both `createBloodRequest` and `saveDonorProfile` commit root + `/private/contact` atomically via `WriteBatch` (validated via `existsAfter`/`getAfter`); `createBloodRequest` uses idempotent `draftRequestId`; `updateRequestDetails` uses `runTransaction`; `auditLogs` executes post-commit via `runCatching`. |
+| **Admin Bootstrap & Custom Claims (`firestore.rules`, `UserAndNotificationRepository.kt`, `Models.kt`, `functions/index.js`, `scripts/bootstrap-super-admin.js`)** | Hardcoded personal email (`isBootstrappedAdmin()`, `BOOTSTRAPPED_ADMIN_EMAIL`, default `OrganizationInfo.contactEmail`). | All hardcoded admin emails removed; authorization relies on Firebase Auth Custom Claims (`role` / `superAdmin`) with `adminRoles/{uid}` checked first for instant revocation, synced automatically via `onAdminRoleWritten`, and bootstrapped offline-safe via `scripts/bootstrap-super-admin.js` (ADC). |
+| **Audit Logs, Donor Responses & Notifications Integrity (`firestore.rules`)** | `auditLogs` allowed arbitrary action strings from any user; `donorResponses` and response `notifications` did not check parent `verificationStatus == 'VERIFIED'`. | `auditLogs` splits `isUserAuditAction` vs `isAdmin() && isAdminAuditAction`; `donorResponses` enforces deterministic `{requestId}_{uid}` IDs and parent `VERIFIED` + non-terminal checks; response `notifications` enforce `userId != request.auth.uid` and parent `VERIFIED` + active status. |
+| **PII Logging, Deep Links & FCM Hygiene (`FirestoreErrorHandler.kt`, `IntentUtils.kt`, `BloodConnectMessagingService.kt`, `FcmTokenManager.kt`)** | `handleFirestoreError` serialized UIDs and emails into `Log.e`; URI deep links read `lastPathSegment` without segment count validation; `onMessageReceived` didn't regex-check `requestId`. | Removed UID/email from `FirestoreErrorHandler` logs; `IntentUtils` requires `pathSegments.size == 1`; `BloodConnectMessagingService` regex-validates `requestId`; `FcmTokenManager` falls back safely to cached pending token on transient `token.await()` failures. |
+
+---
 
 ## PoC Verification
 
-Every security control listed above was validated against the local Firebase Firestore Emulator (`firestore.test.js`) and Android/Node automated unit tests rather than assumed by inspection alone:
-- **Firestore Emulator Rules (`firestore.test.js` — 8 suites passing)**:
-  - Verified unauthenticated reads/writes are denied across all collections.
-  - Verified private donor phones (`/donors/{uid}/private/contact`) are unreadable by peers and cannot be stored in `publicPhone` when `showPhonePublicly == false`.
-  - Verified promoted `ADMIN` records in `adminRoles` grant list access while blocking privilege escalation and post-terminal mutation by non-`SUPER_ADMIN` admins.
-  - Verified `deviceTokens` owner-only isolation (other users and even admins cannot read/list/delete another user's token doc, and mismatched `tokenId` prefixes are denied).
-  - Verified `FCM` notifications cannot be spoofed as `SENT` from client SDKs, self-notifications are rejected, and recipients cannot tamper with `deliveryStatus`.
-  - Verified post-verification `bloodRequests` field locking (owner cannot change `bloodGroup`/`hospitalName`/`unitsRequired` on a `VERIFIED` request, nor mutate a `REJECTED` request other than cancelling).
-- **Cloud Functions Triggers, Dispatch & Helpers (`functions/test/*.test.js` — 11 tests passing)**:
-  - Verified `getFirestore(DATABASE_ID)` targets `ai-studio-android-bloodcon-bcf7bf75-8c60-4a5c-89ab-f01702988f83` and only the 3 v2 triggers (`onBloodRequestCreated`, `onBloodRequestVerified`, `onTargetedNotificationQueued`) are exported.
-  - Verified concurrent duplicate trigger dispatches execute a transactional claim once, exclude requester/suspended/unavailable donors, suppress `PENDING`/`REJECTED`/`CANCELLED`/`FULFILLED`/expired requests, map `NORMAL` vs `EMERGENCY`/`URGENT` channels (`blood_general_channel` vs `blood_emergency_channel`), persist per-user multicast telemetry, finalize `SENDING` docs to `FAILED` on exceptions, and prune only invalid registration tokens.
-  - *(Container note: In this offline container without `functions/node_modules`, `dispatch.test.js` executes via a conditional in-memory `firebase-*` SDK shim; in CI with `npm --prefix functions install`, it exercises the installed packages directly.)*
-- **Android Unit & Robolectric Tests (19 tests passing)**:
-  - Verified strict Bangladesh phone/URL/expiry validation, `district`/`upazila` length validation, monochrome notification icon rendering, UID-scoped FCM preferences & dirty retry flags, bounded 50-entry / 60s content-aware notification deduplication, and unconsumed vs consumed deep-link extraction across cold-start / rotation (`FcmAndDeepLinkEdgeCaseTest` 6 tests + existing 13 tests).
+Every control above was verified directly against local execution environments (not claimed by inspection alone):
 
----
-
-## Final Deep Bug Fix Summary (CRITICAL 1–16)
-
-1. **Named Database Initialization & Trigger Parity (`functions/index.js`)**: Verified `getFirestore(DATABASE_ID)` targets `ai-studio-android-bloodcon-bcf7bf75-8c60-4a5c-89ab-f01702988f83` on `gen-lang-client-0827143271`; attached non-enumerable `_internal` test exports while preserving strict 3-trigger deployment surface.
-2. **Notification Lifecycle & Concurrent Idempotency (`functions/index.js`, `functions/helpers.js`)**: Added `selectAndroidNotificationConfig` for urgency-matched `blood_emergency_channel` vs `blood_general_channel`, guaranteed `try/catch` finalization of `"SENDING"` claims to `"FAILED"`, recorded `targetedDeviceCount` / `successCount` / `failureCount` / `partialFailure`, and deduplicated stale token deletion refs.
-3. **Topic Unsubscription & UID-Scoped Multi-Device Token Lifecycle (`FcmTokenManager.kt`, `BloodConnectMessagingService.kt`, `BloodConnectViewModel.kt`, `MainActivity.kt`)**: Removed residual blood-group FCM topic subscriptions, actively unsubscribed legacy topics on sync/opt-out/sign-out, scoped local prefs by `KEY_OWNER_UID`, cleared prefs on sign-out/switch, and added automatic `ON_RESUME` retry via `PendingSyncDirty`.
-4. **Bounded Client Deduplication & Rotation-Safe Deep Links (`BloodConnectMessagingService.kt`, `IntentUtils.kt`, `MainActivity.kt`)**: Deduplication now hashes `(title, body)` with 60s expiry and 50-entry LRU pruning so legitimate request updates aren't masked while identical duplicates are dropped; deep-link intents use `EXTRA_DEEP_LINK_CONSUMED` and `onSaveInstanceState` to eliminate rotation/recreation replays.
-5. **Security Rules & Post-Verification Validation (`firestore.rules`, `firebase-blueprint.json`, `Models.kt`, `BloodRequestRepository.kt`, `RequestsAndCreateScreens.kt`)**: Tightened `deviceTokens` read/list/delete to token owner, locked `FCM` client `create` status to `ATTEMPTED`, locked core fields on `VERIFIED`/`REJECTED` requests both in Rules and Compose UI, and validated `district`/`upazila` bounds.
-
----
-
-## Modified & Created Files Inventory (Complete Project)
-
-- **Firebase & CI**: `app/google-services.json`, `firestore.rules`, `firestore.indexes.json`, `firestore.test.js`, `firebase-blueprint.json`, `functions/helpers.js`, `functions/index.js`, `functions/test/helpers.test.js`, `functions/test/dispatch.test.js`, `.github/workflows/android-build.yml`
-- **Manifest, Resources & Config**: `app/src/main/AndroidManifest.xml`, `app/src/main/res/drawable/ic_notification.xml`, `app/src/main/res/xml/backup_rules.xml`, `app/src/main/res/xml/data_extraction_rules.xml`
-- **Core Kotlin / Auth / FCM / Data**: `MainActivity.kt`, `auth/AuthHelper.kt`, `fcm/FcmTokenManager.kt`, `fcm/BloodConnectMessagingService.kt`, `model/Models.kt`, `util/BanglaUtils.kt`, `util/IntentUtils.kt`, `util/FirestoreErrorHandler.kt`, `data/UserAndNotificationRepository.kt`, `data/BloodRequestRepository.kt`, `data/DonorAndCommunityRepository.kt`, `ui/viewmodel/BloodConnectViewModel.kt`
-- **Compose UI Screens**: `ui/screens/HomeScreen.kt`, `ui/screens/DonorsScreen.kt`, `ui/screens/RequestsAndCreateScreens.kt`, `ui/screens/NotificationsAndProfileScreens.kt`, `ui/screens/AdminScreen.kt`
-- **Tests & Docs**: `app/src/test/java/com/example/ExampleRobolectricTest.kt`, `app/src/test/java/com/example/BloodConnectDomainAndValidationTest.kt`, `app/src/test/java/com/example/BloodConnectRobolectricTest.kt`, `app/src/test/java/com/example/FcmAndDeepLinkEdgeCaseTest.kt`, `docs/DEPLOYMENT_AND_SETUP.md`, `walkthrough.md`
-- **Packaged Outputs**: `.build-outputs/app-debug.apk`, `.build-outputs/bloodconnect-production-source.zip`
+- **Firestore Emulator Security Rules (`firestore.test.js` — 9/9 suites passing)**:
+  - Verified unauthenticated requests fail across all collections.
+  - Verified `PENDING` and `CANCELLED`/`REJECTED` blood requests reject non-owner `get` and `list` queries while allowing owners and claim/role admins.
+  - Verified root `bloodRequests` writes containing `medicalNotes` fail, while `WriteBatch` commits of `bloodRequests/{id}` + `private/contact` (including `medicalNotes`) succeed and block cross-user reads.
+  - Verified phone stripping requirement on `CANCELLED`, `FULFILLED`, and `REJECTED` transitions.
+  - Verified `adminRoles/{uid}` `role: 'USER'` immediately revokes a user holding stale `superAdmin: true` JWT custom claims.
+  - Verified suspended users cannot mutate requests, reports, or audit logs, and non-admins cannot spoof admin `auditLogs` actions (`ASSIGN_ROLE`, etc.).
+  - Verified deterministic `donorResponses` and response notifications require `VERIFIED` non-terminal parent requests.
+- **Cloud Functions Triggers, Claims Sync & Helpers (`functions/test/*.test.js` — 13/13 tests passing)**:
+  - Verified `getFirestore(DATABASE_ID)` targets `ai-studio-android-bloodcon-bcf7bf75-8c60-4a5c-89ab-f01702988f83` and exports exactly `onAdminRoleWritten`, `onBloodRequestCreated`, `onBloodRequestVerified`, and `onTargetedNotificationQueued`.
+  - Verified `syncAdminCustomClaims` sets `ADMIN`/`SUPER_ADMIN` claims cleanly, revokes claims + refresh tokens on demotion (`USER`) or deletion, and handles Auth errors gracefully.
+  - Verified notification trigger guards skip `PENDING` creates and post-verification edits, deduplicate concurrent broadcasts transactionally, clean invalid tokens, and finalize failed multicast batches to `FAILED`.
+- **Android Unit, Robolectric & Lint Checks (`gradle :app:testDebugUnitTest` — 20/20 tests passing)**:
+  - Verified PII-free `FirestoreErrorHandler` JSON structure, strict single-segment deep-link parsing (`bloodconnect://request/{id}`), blank `OrganizationInfo().contactEmail`, `PrivateContact.medicalNotes` modeling, cached pending FCM token lifecycle & sign-out cleanup, bounded dedup, and Bangla domain validators.
 
 ---
 
@@ -66,26 +49,21 @@ Every security control listed above was validated against the local Firebase Fir
 
 | Check | Command | Observed Result |
 | :--- | :--- | :--- |
-| **Android Compilation & Debug APK** | `compile_applet` & `gradle :app:assembleDebug` | **PASSED** — `app/build/outputs/apk/debug/app-debug.apk` and `.build-outputs/app-debug.apk` built cleanly |
-| **Android Unit & Robolectric Tests** | `gradle :app:testDebugUnitTest` | **PASSED (19/19)** — `BanglaUtilsTest` (3), `BloodConnectDomainAndValidationTest` (4), `BloodConnectRobolectricTest` (4), `FcmAndDeepLinkEdgeCaseTest` (6), `ExampleRobolectricTest` (1), `ExampleUnitTest` (1) |
-| **Firestore Security Rules (Emulator)** | `firebase emulators:exec --only firestore --project demo-no-project ... node --test firestore.test.js` | **PASSED (8/8)** — all zero-trust RBAC, token owner isolation & post-verification lock suites passed |
-| **Cloud Functions Syntax & Unit Tests** | `node --check functions/index.js && node --check functions/helpers.js && node --test functions/test/*.test.js` | **PASSED (11/11)** — `dispatch.test.js` (5) + `helpers.test.js` (6) |
+| **Android Unit & Robolectric Tests** | `gradle :app:testDebugUnitTest` | **PASSED (20/20)** — `BanglaUtilsTest` (3), `BloodConnectDomainAndValidationTest` (4), `BloodConnectRobolectricTest` (5), `FcmAndDeepLinkEdgeCaseTest` (6), `ExampleRobolectricTest` (1), `ExampleUnitTest` (1) |
+| **Android Lint** | `gradle :app:lint` | **PASSED** (verified clean build output) |
+| **Debug APK Build** | `gradle :app:assembleDebug` | **PASSED** — `app/build/outputs/apk/debug/app-debug.apk` & `.build-outputs/app-debug.apk` |
+| **Cloud Functions & CLI Checks** | `node --check functions/index.js && node --check functions/helpers.js && node --check scripts/bootstrap-super-admin.js && node --test functions/test/*.test.js` | **PASSED (13/13)** — `dispatch.test.js` (7) + `helpers.test.js` (6) |
+| **Firestore Security Rules (Emulator)** | `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" firebase emulators:exec --only firestore --project demo-no-project 'node --test firestore.test.js'` | **PASSED (9/9)** |
 
 ---
 
-## Deployment Commands (Not Auto-Executed)
+## Remaining Live-Console & Physical Device Prerequisites
 
-```bash
-npm --prefix functions ci --omit=dev
-firebase deploy --only firestore:rules,firestore:indexes,functions --project gen-lang-client-0827143271
-```
-
----
-
-## Remaining External Prerequisites & Environment Limits (Not Executed Inside Offline Build Container)
-
-- **Gradle Wrapper**: `./gradlew` attempts network wrapper verification in offline containers; builds here used pre-installed system `gradle` cleanly, whereas CI runs `./gradlew --no-daemon`.
-- **Cloud Functions Dependencies**: `functions/node_modules` is not pre-installed inside the offline container, so `dispatch.test.js` used a conditional in-memory `firebase-*` SDK shim here (CI installs real `firebase-admin@^13.0.0` & `firebase-functions@^6.0.0` via `npm --prefix functions install`).
-- **Live Firebase Deployment**: `firestore.rules`, `firestore.indexes.json`, and `functions/` have not been deployed automatically; project `gen-lang-client-0827143271` requires the **Blaze** plan for Cloud Functions deployment.
-- **Release Signing Keys**: Before building signed Play Store AAB/APK in GitHub Actions, set `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` secrets and register the upload keystore's SHA-1/SHA-256 in Firebase Console.
-- **Physical Device / Live FCM Push E2E**: Live Google Sign-In, Play Services FCM token delivery, multi-device account switching, and killed-app tray notification routing on physical Android 10–15 devices cannot run inside this headless container (follow the Real-Device Validation Test Matrix in `docs/DEPLOYMENT_AND_SETUP.md`).
+- **Live Firebase Deployment (Not Auto-Executed)**: `firestore.rules`, `firestore.indexes.json`, and `functions/` were not deployed automatically to `gen-lang-client-0827143271` (requires Blaze plan authorization):
+  ```bash
+  npm --prefix functions ci --omit=dev
+  firebase deploy --only firestore:rules,firestore:indexes,functions --project gen-lang-client-0827143271
+  ```
+- **Super Admin Bootstrap**: Run `node scripts/bootstrap-super-admin.js --email <admin-google-email>` with service-account ADC credentials against the live project.
+- **Container Constraints**: `./gradlew` cannot download wrapper artifacts inside this offline container (system `gradle` was used cleanly; GitHub Actions runs `./gradlew --no-daemon`), and `functions/test/dispatch.test.js` ran via its conditional offline SDK shim because `functions/node_modules` is absent offline.
+- **Physical Device Validation**: Live Google Sign-In with Credential Manager, Play Services FCM registration/delivery on Android 10–15 devices, and signed release AAB/APK generation (`RELEASE_KEYSTORE_BASE64`) require Firebase Console SHA-1/SHA-256 registration and physical hardware.

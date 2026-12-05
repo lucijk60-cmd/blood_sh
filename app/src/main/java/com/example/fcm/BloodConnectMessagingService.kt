@@ -58,7 +58,7 @@ class BloodConnectMessagingService : FirebaseMessagingService() {
   override fun onMessageReceived(remoteMessage: RemoteMessage) {
     super.onMessageReceived(remoteMessage)
     val data = remoteMessage.data
-    val requestId = data["requestId"]?.trim().orEmpty()
+    val requestId = data["requestId"]?.trim()?.takeIf { VALID_REQUEST_ID_REGEX.matches(it) }.orEmpty()
     val bloodGroup = data["bloodGroup"]?.trim().orEmpty()
     val hospitalName = data["hospitalName"]?.trim().orEmpty()
     val locationText = data["locationText"]?.trim().orEmpty()
@@ -151,6 +151,7 @@ class BloodConnectMessagingService : FirebaseMessagingService() {
     private const val PREFS_NAME = "bloodconnect_fcm_dedup"
     private const val DEDUP_WINDOW_MS = 60_000L
     private const val MAX_DEDUP_ENTRIES = 50
+    private val VALID_REQUEST_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,128}$")
     private val nextFallbackNotifId = AtomicInteger(10_000)
 
     fun ensureNotificationChannels(context: Context) {

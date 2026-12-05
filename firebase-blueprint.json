@@ -47,18 +47,19 @@
     },
     "PrivateContact": {
       "title": "PrivateContact",
-      "description": "Private phone number isolated in owner/admin-only subcollection",
+      "description": "Private phone number and optional medical notes isolated in owner/admin-only subcollection",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "phoneNumber": { "type": "string" },
+        "medicalNotes": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "phoneNumber", "updatedAt"]
     },
     "BloodRequest": {
       "title": "BloodRequest",
-      "description": "Patient blood donation request",
+      "description": "Patient blood donation request (public root fields only; medicalNotes & private phone stored under private/contact)",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -74,7 +75,6 @@
         "sharePhonePublicly": { "type": "boolean" },
         "contactPhone": { "type": "string" },
         "urgencyLevel": { "type": "string", "enum": ["EMERGENCY", "URGENT", "NORMAL"] },
-        "medicalNotes": { "type": "string" },
         "status": { "type": "string", "enum": ["URGENT", "ACTIVE", "FULFILLED", "CANCELLED"] },
         "verificationStatus": { "type": "string", "enum": ["PENDING", "VERIFIED", "REJECTED"] },
         "verifiedBy": { "type": "string" },
