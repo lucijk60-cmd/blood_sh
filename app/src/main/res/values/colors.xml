@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="blood_crimson">#FFB71C1C</color>
+    <color name="blood_crimson_dark">#FF7F0000</color>
+    <color name="pure_white">#FFFFFFFF</color>
+    <color name="black">#FF000000</color>
+</resources>

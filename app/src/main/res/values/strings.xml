@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">BloodConnect</string>
+    <string name="org_name_bn">বুড়িচং ব্রাহ্মণপাড়া উপজেলা ব্লাড ফাউন্ডেশন ও সামাজিক সংগঠন</string>
+    <string name="default_notification_channel_id" translatable="false">blood_emergency_channel</string>
+</resources>

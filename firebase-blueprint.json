@@ -1,0 +1,321 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated member profile and notification preferences",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "Member display name" },
+        "email": { "type": "string", "format": "email", "description": "Google account email" },
+        "phone": { "type": "string", "description": "Optional private contact phone" },
+        "district": { "type": "string", "description": "District in Bangladesh" },
+        "upazila": { "type": "string", "description": "Upazila (e.g., Burichang, Brahmanpara)" },
+        "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "notifyEmergency": { "type": "boolean" },
+        "notifyMatchingGroup": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "displayName", "email", "accountStatus", "notifyEmergency", "notifyMatchingGroup", "createdAt", "updatedAt"]
+    },
+    "DonorProfile": {
+      "title": "DonorProfile",
+      "description": "Publicly searchable donor profile respecting consent and phone privacy",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] },
+        "district": { "type": "string" },
+        "upazila": { "type": "string" },
+        "specificLocation": { "type": "string" },
+        "available": { "type": "boolean" },
+        "preferredContactMethod": { "type": "string", "enum": ["CALL", "WHATSAPP", "IN_APP"] },
+        "consentPublicListing": { "type": "boolean" },
+        "showPhonePublicly": { "type": "boolean" },
+        "verifiedDonor": { "type": "boolean" },
+        "totalDonations": { "type": "integer" },
+        "lastDonationDateText": { "type": "string" },
+        "lastDonationAtMillis": { "type": "integer" },
+        "publicPhone": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fullName", "bloodGroup", "district", "upazila", "specificLocation", "available", "preferredContactMethod", "consentPublicListing", "showPhonePublicly", "verifiedDonor", "totalDonations", "createdAt", "updatedAt"]
+    },
+    "PrivateContact": {
+      "title": "PrivateContact",
+      "description": "Private phone number isolated in owner/admin-only subcollection",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "phoneNumber", "updatedAt"]
+    },
+    "BloodRequest": {
+      "title": "BloodRequest",
+      "description": "Patient blood donation request",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "patientName": { "type": "string" },
+        "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] },
+        "unitsRequired": { "type": "integer" },
+        "hospitalName": { "type": "string" },
+        "district": { "type": "string" },
+        "upazila": { "type": "string" },
+        "locationDetail": { "type": "string" },
+        "requiredDateTimeText": { "type": "string" },
+        "requiredAtMillis": { "type": "integer" },
+        "sharePhonePublicly": { "type": "boolean" },
+        "contactPhone": { "type": "string" },
+        "urgencyLevel": { "type": "string", "enum": ["EMERGENCY", "URGENT", "NORMAL"] },
+        "medicalNotes": { "type": "string" },
+        "status": { "type": "string", "enum": ["URGENT", "ACTIVE", "FULFILLED", "CANCELLED"] },
+        "verificationStatus": { "type": "string", "enum": ["PENDING", "VERIFIED", "REJECTED"] },
+        "verifiedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "patientName", "bloodGroup", "unitsRequired", "hospitalName", "district", "upazila", "locationDetail", "requiredDateTimeText", "requiredAtMillis", "sharePhonePublicly", "urgencyLevel", "status", "verificationStatus", "createdAt", "updatedAt"]
+    },
+    "DonorResponse": {
+      "title": "DonorResponse",
+      "description": "Donor response to a specific blood request",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "requestOwnerId": { "type": "string" },
+        "donorUserId": { "type": "string" },
+        "donorName": { "type": "string" },
+        "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] },
+        "responseStatus": { "type": "string", "enum": ["AVAILABLE", "UNAVAILABLE", "CONTACT_ME"] },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "requestOwnerId", "donorUserId", "donorName", "bloodGroup", "responseStatus", "createdAt", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "In-app and FCM push notification delivery record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "requestId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "bloodGroup": { "type": "string" },
+        "hospitalName": { "type": "string" },
+        "locationText": { "type": "string" },
+        "urgencyLevel": { "type": "string" },
+        "channel": { "type": "string", "enum": ["FCM", "IN_APP"] },
+        "deliveryStatus": { "type": "string", "enum": ["ATTEMPTED", "SENDING", "SENT", "FAILED", "READ"] },
+        "targetedDeviceCount": { "type": "integer" },
+        "successCount": { "type": "integer" },
+        "failureCount": { "type": "integer" },
+        "partialFailure": { "type": "boolean" },
+        "readFlag": { "type": "boolean" },
+        "errorMessage": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "body", "channel", "deliveryStatus", "readFlag", "createdAt", "updatedAt"]
+    },
+    "DeviceToken": {
+      "title": "DeviceToken",
+      "description": "Registered FCM device token and notification preferences",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fcmToken": { "type": "string" },
+        "platform": { "type": "string", "enum": ["android"] },
+        "bloodGroup": { "type": "string" },
+        "upazila": { "type": "string" },
+        "notificationsEnabled": { "type": "boolean" },
+        "emergencyAlertsOnly": { "type": "boolean" },
+        "notifyMatchingGroup": { "type": "boolean" },
+        "appVersion": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fcmToken", "platform", "notificationsEnabled", "emergencyAlertsOnly", "createdAt", "updatedAt"]
+    },
+    "Article": {
+      "title": "Article",
+      "description": "Organization announcements, awareness posts, and medically reviewed guidelines",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "title": { "type": "string" },
+        "summary": { "type": "string" },
+        "body": { "type": "string" },
+        "category": { "type": "string", "enum": ["NEWS", "AWARENESS", "GUIDELINE", "ANNOUNCEMENT"] },
+        "medicallyReviewed": { "type": "boolean" },
+        "reviewerName": { "type": "string" },
+        "published": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "title", "summary", "body", "category", "medicallyReviewed", "published", "createdAt", "updatedAt"]
+    },
+    "Banner": {
+      "title": "Banner",
+      "description": "Admin-managed home banner",
+      "type": "object",
+      "properties": {
+        "uploadedBy": { "type": "string" },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "active": { "type": "boolean" },
+        "priority": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uploadedBy", "title", "subtitle", "imageUrl", "active", "priority", "createdAt", "updatedAt"]
+    },
+    "VolunteerApplication": {
+      "title": "VolunteerApplication",
+      "description": "Community volunteer application",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "phone": { "type": "string" },
+        "upazila": { "type": "string" },
+        "skills": { "type": "string" },
+        "motivation": { "type": "string" },
+        "approvalStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fullName", "phone", "upazila", "skills", "motivation", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Server-verified role assignment",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "MODERATOR", "VERIFIED_VOLUNTEER", "USER"] },
+        "assignedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "role", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "AbuseReport": {
+      "title": "AbuseReport",
+      "description": "Spam or abuse report submitted by members",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["REQUEST", "DONOR", "USER"] },
+        "targetId": { "type": "string" },
+        "reason": { "type": "string" },
+        "details": { "type": "string" },
+        "reportStatus": { "type": "string", "enum": ["OPEN", "REVIEWED", "RESOLVED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetType", "targetId", "reason", "details", "reportStatus", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable activity audit log",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "action": { "type": "string" },
+        "targetCollection": { "type": "string" },
+        "targetId": { "type": "string" },
+        "summary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "actorEmail", "action", "targetCollection", "targetId", "summary", "createdAt"]
+    },
+    "OrganizationInfo": {
+      "title": "OrganizationInfo",
+      "description": "Organization helpline phone, email, address, and community notice",
+      "type": "object",
+      "properties": {
+        "helplinePhone": { "type": "string" },
+        "contactEmail": { "type": "string" },
+        "officeAddress": { "type": "string" },
+        "noticeText": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["helplinePhone", "contactEmail", "officeAddress", "noticeText", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Member profiles and notification preferences"
+    },
+    "/donors/{donorId}": {
+      "schema": { "$ref": "#/entities/DonorProfile" },
+      "description": "Blood donor directory with explicit privacy consent"
+    },
+    "/donors/{donorId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateContact" },
+      "description": "Donor private phone number isolated to owner and admins"
+    },
+    "/bloodRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/BloodRequest" },
+      "description": "Community blood requests"
+    },
+    "/bloodRequests/{requestId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateContact" },
+      "description": "Private attendant phone number for blood requests"
+    },
+    "/donorResponses/{responseId}": {
+      "schema": { "$ref": "#/entities/DonorResponse" },
+      "description": "Donor responses to blood requests"
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "User notifications and FCM delivery log"
+    },
+    "/deviceTokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/DeviceToken" },
+      "description": "Registered Android FCM device tokens"
+    },
+    "/articles/{articleId}": {
+      "schema": { "$ref": "#/entities/Article" },
+      "description": "Announcements, awareness articles, and guidelines"
+    },
+    "/banners/{bannerId}": {
+      "schema": { "$ref": "#/entities/Banner" },
+      "description": "Admin-managed banner cards"
+    },
+    "/volunteers/{volunteerId}": {
+      "schema": { "$ref": "#/entities/VolunteerApplication" },
+      "description": "Volunteer registrations"
+    },
+    "/adminRoles/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Role-based access control records"
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/AbuseReport" },
+      "description": "Spam and abuse reports"
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable activity audit trail"
+    },
+    "/organizationInfo/{docId}": {
+      "schema": { "$ref": "#/entities/OrganizationInfo" },
+      "description": "Organization contact and helpline details"
+    }
+  }
+}

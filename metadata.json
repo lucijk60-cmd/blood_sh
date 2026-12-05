@@ -1,0 +1,6 @@
+{
+  "name": "BloodConnect",
+  "description": "Community blood donation and emergency request coordination app for Burichang Brahmanpara Blood Foundation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
